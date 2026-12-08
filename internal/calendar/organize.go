@@ -649,7 +649,8 @@ func (s *Service) tellUnreachable(ctx context.Context, organizer, title string, 
 	s.notice(ctx, organizer, title, fmt.Sprintf(
 		"These addresses could not be invited to \"%s\": %s.\n\n"+
 			"Their Domain does not take meetings from other Domains, or they are not on a Webmail Domain. "+
-			"Nothing about the meeting was sent to them.\n", title, strings.Join(addresses, ", ")))
+			"Nothing about the meeting was sent to them.\n\nRecipients: %s\nReason: unreachable\n",
+		title, strings.Join(addresses, ", "), strings.Join(addresses, ", ")))
 }
 
 func (s *Service) notice(ctx context.Context, organizer, title, body string) {

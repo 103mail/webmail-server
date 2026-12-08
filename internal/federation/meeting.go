@@ -847,7 +847,9 @@ func (s *Service) afterMeetingAttempt(ctx context.Context, row outboxRow, httpSt
 		if len(b.Recipients) == 0 {
 			return
 		}
-		b.Refused = true
+		// The envelope was accepted; the code is the one each refused
+		// recipient carried.
+		b.Refused, b.ErrorCode = true, ErrUnknownRecipient
 	case backfill:
 		b.Recipients, b.Backfill = envelope.Recipients, true
 	default:

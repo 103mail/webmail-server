@@ -282,18 +282,24 @@ func (s *Service) MeetingUndelivered(ctx context.Context, b federation.MeetingBo
 	var body string
 	switch {
 	case b.Refused:
-		body = fmt.Sprintf("The invitation to \"%s\" could not be delivered to %s: %s does not know them "+
-			"(answered %d %s). They are no longer invited.\n", b.Title, who, b.PeerDomain, b.HTTPStatus, b.ErrorCode)
+		body = fmt.Sprintf("The invitation to \"%s\" could not be delivered: %s does not know them. "+
+			"They are no longer invited.\n", b.Title, b.PeerDomain)
 	case b.Unreachable:
-		body = fmt.Sprintf("%s cannot be invited to \"%s\": %s does not take meetings from other Domains. "+
-			"They are no longer invited.\n", who, b.Title, b.PeerDomain)
+		body = fmt.Sprintf("They cannot be invited to \"%s\": %s does not take meetings from other Domains. "+
+			"They are no longer invited.\n", b.Title, b.PeerDomain)
 	case b.Backfill:
-		body = fmt.Sprintf("\"%s\" has not reached %s yet: %s did not answer. "+
-			"It will be sent again when %s can be reached.\n", b.Title, who, b.PeerDomain, b.PeerDomain)
+		body = fmt.Sprintf("\"%s\" has not reached them yet: %s did not answer. "+
+			"It will be sent again when %s can be reached.\n", b.Title, b.PeerDomain, b.PeerDomain)
 	default:
-		body = fmt.Sprintf("\"%s\" could not be delivered to %s (%s answered %d %s).\n",
-			b.Title, who, b.PeerDomain, b.HTTPStatus, b.ErrorCode)
+		body = fmt.Sprintf("\"%s\" could not be delivered.\n", b.Title)
 	}
+	// The same lines a bounce of a message has (RFC 6.5), so a reader, or a
+	// script, finds who and why in one place.
+	reason := b.ErrorCode
+	if b.HTTPStatus != 0 {
+		reason = fmt.Sprintf("%s (HTTP %d)", b.ErrorCode, b.HTTPStatus)
+	}
+	body += fmt.Sprintf("\nRecipients: %s\nDestination domain: %s\nReason: %s\n", who, b.PeerDomain, reason)
 	s.notice(ctx, m.organizer, b.Title, body)
 	return nil
 }
