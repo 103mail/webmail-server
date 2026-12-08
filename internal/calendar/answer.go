@@ -151,6 +151,9 @@ func (s *Service) occurrenceKey(r *revision, occurrence string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	// An occurrence is known by its start by the rule, which an override
+	// that moved it later must not push past the expansion.
+	series.Overrides = nil
 	key := rrule.FormatInstant(at)
 	for _, o := range series.Expand(at.Add(time.Second)) {
 		if o.Key == key {
