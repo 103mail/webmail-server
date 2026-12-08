@@ -372,6 +372,28 @@ type ChatOutbound struct {
 	RelatedID int64
 }
 
+// Chat reports whether a peer Domain implements the chat extension, asking it
+// again when what is pinned says no, since a peer pinned before it took up
+// chat still looks as it did then (RFC 14.1). It fails when the Domain
+// cannot be discovered, which is how a Domain that is down looks as well as
+// an address that is not on a Webmail Domain.
+func (s *Service) Chat(ctx context.Context, domain string) (bool, error) {
+	peer, err := s.Peer(ctx, domain, false)
+	if err != nil {
+		return false, err
+	}
+	if !advertisesChat(peer) {
+		if refreshed, err := s.Peer(ctx, domain, true); err == nil {
+			peer = refreshed
+		}
+	}
+	return advertisesChat(peer), nil
+}
+
+// advertisesChat is the condition of RFC 14.1 for sending a chat envelope:
+// chat advertised and 0.3 listed.
+func advertisesChat(d *Descriptor) bool { return d.Chat && d.Speaks(ChatVersion) }
+
 // EnqueueChat writes a chat envelope to the outbox inside the caller's
 // transaction, the same write-before-send rule as Enqueue. The chat loop
 // sends it within a second (RFC 14.4).

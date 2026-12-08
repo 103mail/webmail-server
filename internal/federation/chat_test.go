@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -426,5 +427,53 @@ func TestInboundChatEnvelopes(t *testing.T) {
 	}
 	if seen, _ := s.alreadyAccepted(ctx, "peer.test", late.EnvelopeID); seen {
 		t.Error("a refused envelope was recorded as accepted, so its retry would be a replay")
+	}
+}
+
+// failingTransport stands in for a network on which no Domain answers.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no network in tests")
+}
+
+// Chat reads a peer's advertisement, and a Domain that advertises 0.3 for
+// calendar but not chat gets no chat envelope: it is refused here as the
+// peer would refuse it (RFC 14.1). A Domain that cannot be discovered is an
+// error, not a no.
+func TestChatGoesOnlyToDomainsThatAdvertiseIt(t *testing.T) {
+	db := storetest.Open(t)
+	ctx := context.Background()
+	s := newStoreService(t, db)
+	s.discoveryClient = &http.Client{Transport: failingTransport{}}
+	s.AttachChat(&recordingChats{})
+	key := EncodePublicKey(make([]byte, 32))
+	for _, d := range []*Descriptor{
+		{Domain: "chat.test", PublicKey: key, Versions: []string{Version, ChatVersion}, Chat: true},
+		{Domain: "calendar.test", PublicKey: key, Versions: []string{Version, ChatVersion}, Calendar: true},
+		{Domain: "old.test", PublicKey: key, Versions: []string{Version}, Chat: true},
+	} {
+		if err := s.storePeer(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for domain, want := range map[string]bool{"chat.test": true, "calendar.test": false, "old.test": false} {
+		if got, err := s.Chat(ctx, domain); err != nil || got != want {
+			t.Errorf("Chat(%s) = %v, %v; want %v", domain, got, err, want)
+		}
+	}
+	if _, err := s.Chat(ctx, "nowhere.test"); err == nil {
+		t.Error("Chat(nowhere.test) did not fail")
+	}
+
+	enqueueChat(t, s, chatMessageOut("calendar.test"))
+	rows, _ := s.claim(ctx, "calendar.test", 10, true)
+	if len(rows) != 1 {
+		t.Fatalf("claimed %d rows", len(rows))
+	}
+	status, _, _, err := s.post(ctx, rows[0])
+	var refusal *Rejection
+	if status != http.StatusBadRequest || !errors.As(err, &refusal) || refusal.Code != ErrUnsupportedKind {
+		t.Errorf("post to a Domain without chat = %d, %v; want 400 unsupported_kind", status, err)
 	}
 }
