@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,17 +17,24 @@ import (
 )
 
 // Given a database on the schema before chat and calendar federated, with
-// chats, meetings and reminders in it, when migration 001 runs, then its
-// schema is the one a new database gets, the chats are kept with their ids,
-// and the meetings are gone.
-func TestMigration001(t *testing.T) {
+// chats, meetings and reminders in it, when migration 001 and every one after
+// it run, then its schema is the one a new database gets, the chats are kept
+// with their ids, and the meetings are gone.
+func TestMigrations(t *testing.T) {
 	ctx := context.Background()
 	old := storetest.OpenEmpty(t)
 	run(t, old, "testdata/before-001."+engineName(old)+".sql")
 	exec(t, old, searchDDL(old))
 	seedBefore001(t, old)
 
-	run(t, old, "001-federated-chat-and-calendar."+engineName(old)+".sql")
+	scripts, err := filepath.Glob("[0-9][0-9][0-9]-*." + engineName(old) + ".sql")
+	if err != nil || len(scripts) < 2 {
+		t.Fatalf("migration scripts = %v, %v", scripts, err)
+	}
+	slices.Sort(scripts)
+	for _, script := range scripts {
+		run(t, old, script)
+	}
 
 	fresh := storetest.Open(t)
 	got, want := describe(t, old), describe(t, fresh)

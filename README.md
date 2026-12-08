@@ -91,6 +91,8 @@ worker stopped:
 
     psql -v ON_ERROR_STOP=1 -f schema/migrations/001-federated-chat-and-calendar.postgresql.sql "$WEBMAIL_DSN"
     sqlite3 webmail.db < schema/migrations/001-federated-chat-and-calendar.sqlite.sql
+    psql -v ON_ERROR_STOP=1 -f schema/migrations/002-chat-rate-limit.postgresql.sql "$WEBMAIL_DSN"
+    sqlite3 webmail.db < schema/migrations/002-chat-rate-limit.sqlite.sql
 
 Each script's header says what it changes and which data it drops. Migration
 001 (chat and calendar federation) deletes every meeting made before it.
