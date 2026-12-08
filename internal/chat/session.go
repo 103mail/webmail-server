@@ -180,6 +180,19 @@ func (s *Service) SessionsForPeers(ctx context.Context, customerID int64) ([]str
 	return collectStrings(rows)
 }
 
+// SessionsForCustomer returns a customer's open ClientIds, which is where
+// news for them alone goes, such as a change to one of their meetings.
+func (s *Service) SessionsForCustomer(ctx context.Context, customerID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT "client_id" FROM "chat_session" WHERE "customer_id" = ? `+
+			`AND "connected_at" IS NOT NULL AND "closed_at" IS NULL ORDER BY "id"`, customerID)
+	if err != nil {
+		return nil, fmt.Errorf("list customer sessions: %w", err)
+	}
+	defer rows.Close()
+	return collectStrings(rows)
+}
+
 // PrimaryAlias returns the address a customer sends chat as. Presence is
 // broadcast with it alongside the user id, because a chat lists its
 // participants by address and the client has no way to join the two otherwise.

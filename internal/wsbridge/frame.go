@@ -30,6 +30,10 @@ const (
 	TypeAck   = "ack"
 	TypeError = "error"
 	TypePong  = "pong"
+	// TypeMeeting tells of an invitation, a move or a cancellation of one
+	// of the user's meetings (RFC 15.3). It names the meeting; the client
+	// reads the calendar for the rest.
+	TypeMeeting = "meeting"
 )
 
 // Frame is one text frame. Every field beyond `type` is optional, because a
@@ -54,6 +58,14 @@ type Frame struct {
 	MessageID string          `json:"messageId,omitempty"`
 	Message   json.RawMessage `json:"message,omitempty"`
 	Error     string          `json:"error,omitempty"`
+
+	// A meeting frame: the user's own ids for the meeting and its
+	// calendar, what changed, and the revision and title it now has.
+	MeetingID  string `json:"meetingId,omitempty"`
+	CalendarID string `json:"calendarId,omitempty"`
+	Change     string `json:"change,omitempty"`
+	Revision   int    `json:"revision,omitempty"`
+	Title      string `json:"title,omitempty"`
 }
 
 // Decode parses a client frame. A frame that is not an object with a known type

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/103mail/webmail-server/internal/calendar"
 	"github.com/103mail/webmail-server/internal/chat"
 )
 
@@ -348,6 +349,30 @@ func (s *Service) PushReceived(ctx context.Context, gChatID, gMessageID int64) {
 		}(target.ClientID)
 	}
 	wg.Wait()
+}
+
+// PushMeeting tells a user at once, on every connection they have open, of
+// an invitation, a move or a cancellation of one of their meetings (RFC
+// 15.3, ADR 7). A user with none open finds the meeting unseen in the
+// calendar. The calendar rides on the chat connection, the one socket the
+// client keeps open.
+func (s *Service) PushMeeting(ctx context.Context, n calendar.Notice) {
+	if s.pushURL == "" {
+		return
+	}
+	clientIDs, err := s.chat.SessionsForCustomer(ctx, n.CustomerID)
+	if err != nil {
+		s.log.Error("could not list sessions for a meeting notice", "error", err)
+		return
+	}
+	s.pushAll(ctx, clientIDs, "", &Frame{
+		Type:       TypeMeeting,
+		MeetingID:  strconv.FormatInt(n.MeetingID, 10),
+		CalendarID: strconv.FormatInt(n.CalendarID, 10),
+		Change:     n.Change,
+		Revision:   n.Revision,
+		Title:      n.Title,
+	})
 }
 
 // pushAll posts a frame to each session in parallel. One slow proxy node must

@@ -172,6 +172,9 @@ func run(log *slog.Logger) error {
 	// who an invitation did not reach (RFC 15).
 	meetings := calendar.New(db, documents)
 	meetings.NotifyBy(mail)
+	// Attendees hear of an invitation, a move or a cancellation over the
+	// chat connection, whoever made the change (RFC 15.3).
+	meetings.OnNotice(bridge.PushMeeting)
 	if fed.Enabled() {
 		meetings.Federate(fed)
 		fed.AttachCalendar(meetings)
