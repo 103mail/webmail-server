@@ -21,6 +21,9 @@ type fakeFederator struct {
 	noChat map[string]bool
 	down   map[string]bool
 	asked  []string
+	// inTx, when set, sees each envelope inside the transaction that
+	// enqueues it.
+	inTx func(out federation.ChatOutbound)
 }
 
 func (f *fakeFederator) Chat(ctx context.Context, domain string) (bool, error) {
@@ -39,6 +42,9 @@ func (f *fakeFederator) OriginFor(email string) (*federation.LocalDomain, bool) 
 	return &federation.LocalDomain{Domain: "example.test"}, true
 }
 func (f *fakeFederator) EnqueueChat(ctx context.Context, tx *sql.Tx, out federation.ChatOutbound) error {
+	if f.inTx != nil {
+		f.inTx(out)
+	}
 	f.sent = append(f.sent, out)
 	return nil
 }
@@ -407,10 +413,13 @@ func TestReadingSendsReceiptsToTheWriters(t *testing.T) {
 	name := "Launch"
 	chat := newID()
 	members := []string{"alice@peer.test", "erin@acme.test", bob.email, ann.email}
-	var newestFromPeer string
+	var oldestFromPeer, newestFromPeer string
 	for i, sender := range []string{"alice@peer.test", "alice@peer.test", "erin@acme.test"} {
 		in := inbound(chat, "group", &name, members, sender, "m", f.now.Add(time.Duration(i)*time.Second), bob.email, ann.email)
 		if sender == "alice@peer.test" {
+			if oldestFromPeer == "" {
+				oldestFromPeer = in.MessageFedID
+			}
 			newestFromPeer = in.MessageFedID
 		}
 		if _, _, err := f.svc.DeliverChat(f.ctx, in); err != nil {
@@ -423,9 +432,22 @@ func TestReadingSendsReceiptsToTheWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	fed.take()
+	// A receipt can tell which of two messages of its chat is later, so the
+	// outbox can fold a queued one into it.
+	fed.inTx = func(out federation.ChatOutbound) {
+		if out.Later == nil || out.RelatedID == 0 {
+			t.Errorf("receipt without an order or a chat: %+v", out)
+			return
+		}
+		if !out.Later(newestFromPeer, oldestFromPeer) || out.Later(oldestFromPeer, newestFromPeer) ||
+			out.Later(newID(), oldestFromPeer) {
+			t.Error("Later does not follow the order of the chat")
+		}
+	}
 	if err := f.svc.MarkChatRead(f.ctx, bob.customerID, bobChat); err != nil {
 		t.Fatal(err)
 	}
+	fed.inTx = nil
 	receipts := fed.take()
 	if len(receipts) != 2 {
 		t.Fatalf("%d receipts, want one for each Domain with a writer: %+v", len(receipts), receipts)

@@ -477,3 +477,126 @@ func TestChatGoesOnlyToDomainsThatAdvertiseIt(t *testing.T) {
 		t.Errorf("post to a Domain without chat = %d, %v; want 400 unsupported_kind", status, err)
 	}
 }
+
+// receiptOut is a receipt by alice for chat 7, saying she read up to upTo,
+// written by the given writers on peer.test. Messages are ordered by the
+// number they end in.
+func receiptOut(upTo string, writers ...string) ChatOutbound {
+	out := chatMessageOut("peer.test")
+	out.Kind, out.ReaderEmail, out.UpTo, out.ReadAt = KindChatRead, "alice@example.test", upTo, out.SentAt
+	out.Recipients, out.RelatedID = writers, 7
+	out.Later = func(a, b string) bool { return a > b }
+	return out
+}
+
+type queuedReceipt struct {
+	id         int64
+	status     string
+	due        time.Time
+	upTo       string
+	recipients []string
+}
+
+func queuedReceipts(t *testing.T, db *store.DB) []queuedReceipt {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(),
+		`SELECT "id", "status", "next_retry_at", "body" FROM "federation_outbox" WHERE "kind" = 'chat_read' ORDER BY "id"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []queuedReceipt
+	for rows.Next() {
+		var q queuedReceipt
+		var body string
+		if err := rows.Scan(&q.id, &q.status, &q.due, &body); err != nil {
+			t.Fatal(err)
+		}
+		var e ChatEnvelope
+		if err := json.Unmarshal([]byte(body), &e); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.Validate(DefaultMaxAttachmentBytes); r != nil {
+			t.Errorf("receipt %d is invalid: %v", q.id, r)
+		}
+		q.upTo, q.recipients = e.Read.UpTo, e.Recipients
+		out = append(out, q)
+	}
+	return out
+}
+
+// Receipts for one chat, reader and Destination go out at most once every
+// ReceiptInterval, and one still queued is folded into the next, which then
+// names every writer either named and the later of their up_to (RFC 14.7).
+func TestReceiptsAreThrottledAndFolded(t *testing.T) {
+	db := storetest.Open(t)
+	now := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	db.Clock = func() time.Time { return now }
+	ctx := context.Background()
+	s := newStoreService(t, db)
+	const m1, m2, m3, m4 = "0192f0c0-0000-7000-8000-000000000001", "0192f0c0-0000-7000-8000-000000000002",
+		"0192f0c0-0000-7000-8000-000000000003", "0192f0c0-0000-7000-8000-000000000004"
+
+	// The first goes out at once, and a second before it is sent replaces
+	// it. A later up_to wins whichever receipt carried it.
+	enqueueChat(t, s, receiptOut(m2, "bob@peer.test"))
+	enqueueChat(t, s, receiptOut(m1, "carol@peer.test"))
+	q := queuedReceipts(t, db)
+	if len(q) != 2 || q[0].status != "superseded" || q[1].status != "pending" {
+		t.Fatalf("receipts %+v, want the first superseded", q)
+	}
+	if !q[1].due.Equal(now) || q[1].upTo != m2 ||
+		!slices.Equal(q[1].recipients, []string{"carol@peer.test", "bob@peer.test"}) {
+		t.Errorf("folded receipt %+v, want due now, up to m2, for carol and bob", q[1])
+	}
+
+	// Another reader, another chat or another Destination is apart.
+	other := receiptOut(m3, "bob@peer.test")
+	other.ReaderEmail = "ann@example.test"
+	enqueueChat(t, s, other)
+	other = receiptOut(m3, "bob@peer.test")
+	other.ChatFedID, other.RelatedID = "0192f0c0-0000-7000-8000-0000000000d1", 8
+	enqueueChat(t, s, other)
+	other = receiptOut(m3, "bob@acme.test")
+	other.PeerDomain = "acme.test"
+	enqueueChat(t, s, other)
+	if n, _ := store.SelectInt(ctx, db,
+		`SELECT COUNT(*) FROM "federation_outbox" WHERE "kind" = 'chat_read' AND "status" = 'pending'`); n != 4 {
+		t.Errorf("%d pending receipts, want 4", n)
+	}
+
+	// Once one is on the wire, the next waits the interval out, and so does
+	// the one after that, folded into it.
+	rows, _ := s.claim(ctx, "peer.test", 10, true)
+	if len(rows) != 3 {
+		t.Fatalf("claimed %d receipts", len(rows))
+	}
+	enqueueChat(t, s, receiptOut(m3, "bob@peer.test"))
+	q = queuedReceipts(t, db)
+	if last := q[len(q)-1]; !last.due.Equal(now.Add(ReceiptInterval)) {
+		t.Errorf("a receipt while one is on the wire is due %s, want %s", last.due, now.Add(ReceiptInterval))
+	}
+	for _, row := range rows {
+		s.finish(ctx, row, "delivered", 202, "")
+	}
+	now = now.Add(time.Second)
+	enqueueChat(t, s, receiptOut(m4, "bob@peer.test"))
+	q = queuedReceipts(t, db)
+	last, previous := q[len(q)-1], q[len(q)-2]
+	if previous.status != "superseded" || last.upTo != m4 || !last.due.Equal(now.Add(-time.Second).Add(ReceiptInterval)) {
+		t.Errorf("receipts %+v, want the waiting one folded in and still due %s",
+			q[len(q)-2:], now.Add(-time.Second).Add(ReceiptInterval))
+	}
+
+	// After the interval, a receipt goes out at once again.
+	now = now.Add(ReceiptInterval)
+	rows, _ = s.claim(ctx, "peer.test", 10, true)
+	for _, row := range rows {
+		s.finish(ctx, row, "delivered", 202, "")
+	}
+	now = now.Add(ReceiptInterval)
+	enqueueChat(t, s, receiptOut(m4, "bob@peer.test"))
+	if q = queuedReceipts(t, db); !q[len(q)-1].due.Equal(now) {
+		t.Errorf("a receipt after a quiet interval is due %s, want now", q[len(q)-1].due)
+	}
+}

@@ -448,11 +448,31 @@ func (s *Service) sendReceipts(ctx context.Context, tx *sql.Tx, customerID, chat
 			ReaderEmail:  reader,
 			UpTo:         messages[len(messages)-1].fedID,
 			ReadAt:       now,
+			Later:        laterIn(ctx, tx, gChatID),
+			RelatedID:    gChatID,
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// laterIn reports whether one message of a chat comes after another, both
+// named by their federation id, in the order of RFC 5.5. A message it cannot
+// find is not later, so a receipt never moves back to it.
+func laterIn(ctx context.Context, tx *sql.Tx, gChatID int64) func(a, b string) bool {
+	sentAt := func(fedID string) (time.Time, bool) {
+		var at time.Time
+		err := tx.QueryRowContext(ctx,
+			`SELECT "created_at" FROM "g_chat_message" WHERE "g_chat_id" = ? AND "federation_id" = ? LIMIT 1`,
+			gChatID, fedID).Scan(&at)
+		return at, err == nil
+	}
+	return func(a, b string) bool {
+		atA, okA := sentAt(a)
+		atB, okB := sentAt(b)
+		return okA && okB && before(atB, b, atA, a)
+	}
 }
 
 // before is the order of a chat's messages on every Domain: by send time in

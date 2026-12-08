@@ -40,6 +40,11 @@ const (
 	ChatRetryBudget = time.Hour
 )
 
+// ReceiptInterval is the least time between two read receipts for the same
+// chat, reader and Destination. RFC 14.7 asks for at most one "every few
+// seconds"; a read in between is folded into the receipt that waits.
+const ReceiptInterval = 3 * time.Second
+
 // ChatEnvelope is a chat message, or a read receipt, between Domains (RFC
 // 14.2, 14.7). It shares its outer fields with Envelope and carries a chat
 // object where a mail envelope carries a thread.
@@ -367,8 +372,14 @@ type ChatOutbound struct {
 	ReaderEmail string
 	UpTo        string
 	ReadAt      time.Time
+	// Later reports, for a receipt, whether message a comes after message b
+	// in the chat in the order of RFC 5.5. A receipt still queued for the
+	// same chat, reader and peer is folded into this one with it; without
+	// it, a queued receipt is left alone.
+	Later func(a, b string) bool
 
-	// RelatedID is the local g_chat_message the envelope carries.
+	// RelatedID is the local g_chat_message the envelope carries, or for a
+	// receipt the local g_chat it is about.
 	RelatedID int64
 }
 
@@ -429,6 +440,7 @@ func (s *Service) EnqueueChat(ctx context.Context, tx *sql.Tx, out ChatOutbound)
 		envelope.Chat.Name = nil
 	}
 	outboxKind := outboxChat
+	due := s.db.Now()
 	switch kind {
 	case KindChat:
 		envelope.Message = &ChatMessage{
@@ -449,6 +461,10 @@ func (s *Service) EnqueueChat(ctx context.Context, tx *sql.Tx, out ChatOutbound)
 		envelope.Attachments = &attachments
 	case KindChatRead:
 		outboxKind = outboxChatRead
+		if due, err = s.throttleReceipt(ctx, tx, &out); err != nil {
+			return err
+		}
+		envelope.Recipients = out.Recipients
 		envelope.Read = &ChatRead{
 			ReaderEmail: out.ReaderEmail,
 			UpTo:        out.UpTo,
@@ -471,10 +487,92 @@ func (s *Service) EnqueueChat(ctx context.Context, tx *sql.Tx, out ChatOutbound)
 		`INSERT INTO "federation_outbox" ("kind", "peer_domain", "origin_domain", "body", `+
 			`"idempotency_key", "related_id", "status", "next_retry_at", "created_at") `+
 			"VALUES (?,?,?,?,?,?, 'pending', ?, ?)",
-		outboxKind, out.PeerDomain, out.OriginDomain, string(body), envelopeID, relatedID, now, now); err != nil {
+		outboxKind, out.PeerDomain, out.OriginDomain, string(body), envelopeID, relatedID, due, now); err != nil {
 		return fmt.Errorf("enqueue chat envelope for %s: %w", out.PeerDomain, err)
 	}
 	return nil
+}
+
+// throttleReceipt keeps receipts for one chat, reader and peer at most one
+// per ReceiptInterval, and says when this one is due (RFC 14.7).
+//
+// A receipt for them that waits to be sent, or is owed, and is not leased to
+// a worker is superseded and folded into this one: its recipients are added,
+// and its up_to is kept when it is the later message. Receipts are cumulative
+// only for the writers they name, which is why the recipients are merged
+// rather than replaced. This one then goes out no earlier than the one it
+// replaces would have. One that went out within the interval, or is on the
+// wire, holds this one back until the interval has passed.
+func (s *Service) throttleReceipt(ctx context.Context, tx *sql.Tx, out *ChatOutbound) (time.Time, error) {
+	now := s.db.Now()
+	due := now
+	if out.RelatedID == 0 {
+		return due, nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT "id", "body", "status", "claimed_until", "next_retry_at", "delivered_at" FROM "federation_outbox" `+
+			`WHERE "kind" = ? AND "peer_domain" = ? AND "related_id" = ? `+
+			`AND ("status" IN ('pending', 'owed') OR ("status" = 'delivered' AND "delivered_at" > ?))`,
+		outboxChatRead, out.PeerDomain, out.RelatedID, now.Add(-ReceiptInterval))
+	if err != nil {
+		return due, fmt.Errorf("list queued receipts: %w", err)
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		var body, status string
+		var claimedUntil, deliveredAt sql.NullTime
+		var nextRetry time.Time
+		if err := rows.Scan(&id, &body, &status, &claimedUntil, &nextRetry, &deliveredAt); err != nil {
+			rows.Close()
+			return due, fmt.Errorf("scan queued receipt: %w", err)
+		}
+		var queued ChatEnvelope
+		if json.Unmarshal([]byte(body), &queued) != nil || queued.Read == nil ||
+			!strings.EqualFold(queued.Chat.FederationID, out.ChatFedID) ||
+			!strings.EqualFold(queued.Read.ReaderEmail, out.ReaderEmail) {
+			continue
+		}
+		leased := claimedUntil.Valid && !claimedUntil.Time.Before(now)
+		switch {
+		case status == "delivered":
+			due = latest(due, deliveredAt.Time.Add(ReceiptInterval))
+		case leased:
+			// On the wire now, so it counts as sent now.
+			due = latest(due, now.Add(ReceiptInterval))
+		case out.Later != nil:
+			stale = append(stale, id)
+			for _, r := range queued.Recipients {
+				if !containsFold(out.Recipients, r) {
+					out.Recipients = append(out.Recipients, r)
+				}
+			}
+			if out.Later(queued.Read.UpTo, out.UpTo) {
+				out.UpTo = queued.Read.UpTo
+			}
+			if status == "pending" {
+				due = latest(due, nextRetry)
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return due, fmt.Errorf("list queued receipts: %w", err)
+	}
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE "federation_outbox" SET "status" = 'superseded' WHERE "id" = ?`, id); err != nil {
+			return due, fmt.Errorf("supersede receipt %d: %w", id, err)
+		}
+	}
+	return due, nil
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // receiveChat is Receive for an envelope of kind chat or chat_read, from the
