@@ -609,7 +609,7 @@ func (s *Service) receiveChat(ctx context.Context, req *Request) (*Accepted, *Re
 		if seen {
 			return accepted(envelope.EnvelopeID, nil), nil
 		}
-		if r := s.rateLimited(ctx, req.Sender); r != nil {
+		if r := s.rateLimited(ctx, req.Sender, limitChat); r != nil {
 			return nil, r
 		}
 		in, r := toReadInbound(&envelope)
@@ -625,7 +625,7 @@ func (s *Service) receiveChat(ctx context.Context, req *Request) (*Accepted, *Re
 				"envelope", envelope.EnvelopeID, "error", err)
 			return nil, reject(500, ErrServerError, "could not record the receipt")
 		}
-		s.recordChatAccepted(ctx, req.Sender, envelope.EnvelopeID)
+		s.recordAcceptedOrLog(ctx, req.Sender, envelope.EnvelopeID, limitChat)
 		return accepted(envelope.EnvelopeID, nil), nil
 	}
 
@@ -640,7 +640,7 @@ func (s *Service) receiveChat(ctx context.Context, req *Request) (*Accepted, *Re
 		}
 		return accepted(envelope.EnvelopeID, refused), nil
 	}
-	if r := s.rateLimited(ctx, req.Sender); r != nil {
+	if r := s.rateLimited(ctx, req.Sender, limitChat); r != nil {
 		return nil, r
 	}
 	delivered, refused, err := s.chats.DeliverChat(ctx, *in)
@@ -655,14 +655,17 @@ func (s *Service) receiveChat(ctx context.Context, req *Request) (*Accepted, *Re
 	if delivered == 0 && len(refused) > 0 {
 		return nil, reject(404, ErrNoRecipients, "no recipient is known here")
 	}
-	s.recordChatAccepted(ctx, req.Sender, envelope.EnvelopeID)
+	s.recordAcceptedOrLog(ctx, req.Sender, envelope.EnvelopeID, limitChat)
 	s.log.Info("chat envelope accepted", "sender", req.Sender,
 		"envelope", envelope.EnvelopeID, "recipients", delivered, "refused", len(refused))
 	return accepted(envelope.EnvelopeID, refused), nil
 }
 
-func (s *Service) recordChatAccepted(ctx context.Context, sender, envelopeID string) {
-	if err := s.recordAccepted(ctx, sender, envelopeID); err != nil {
+// recordAcceptedOrLog records an envelope whose content is already stored,
+// so a failure to record it is only logged: the worst it does is let a
+// replay through to the deduplication by federation id.
+func (s *Service) recordAcceptedOrLog(ctx context.Context, sender, envelopeID, limit string) {
+	if err := s.recordAccepted(ctx, sender, envelopeID, limit); err != nil {
 		s.log.Error("could not record an accepted envelope",
 			"sender", sender, "envelope", envelopeID, "error", err)
 	}

@@ -651,7 +651,7 @@ func (s *Service) receiveMeeting(ctx context.Context, req *Request, kind string)
 		}
 		return accepted(envelope.EnvelopeID, refused), nil
 	}
-	if r := s.rateLimited(ctx, req.Sender); r != nil {
+	if r := s.rateLimited(ctx, req.Sender, limitMail); r != nil {
 		return nil, r
 	}
 	delivered, refused, err := s.calendar.DeliverMeeting(ctx, *in)
@@ -665,7 +665,7 @@ func (s *Service) receiveMeeting(ctx context.Context, req *Request, kind string)
 	if delivered == 0 && len(refused) > 0 {
 		return nil, reject(404, ErrNoRecipients, "no recipient is known here")
 	}
-	s.recordChatAccepted(ctx, req.Sender, envelope.EnvelopeID)
+	s.recordAcceptedOrLog(ctx, req.Sender, envelope.EnvelopeID, limitMail)
 	s.log.Info("meeting accepted", "sender", req.Sender, "envelope", envelope.EnvelopeID,
 		"meeting", envelope.Meeting.FederationID, "revision", envelope.Meeting.Revision, "refused", len(refused))
 	return accepted(envelope.EnvelopeID, refused), nil
@@ -695,7 +695,7 @@ func (s *Service) receiveRSVP(ctx context.Context, req *Request) (*Accepted, *Re
 	if seen {
 		return accepted(envelope.EnvelopeID, nil), nil
 	}
-	if r := s.rateLimited(ctx, req.Sender); r != nil {
+	if r := s.rateLimited(ctx, req.Sender, limitMail); r != nil {
 		return nil, r
 	}
 	answeredAt, _ := ParseTimestamp(envelope.RSVP.AnsweredAt)
@@ -726,7 +726,7 @@ func (s *Service) receiveRSVP(ctx context.Context, req *Request) (*Accepted, *Re
 		s.log.Error("inbound answer failed", "sender", req.Sender, "envelope", envelope.EnvelopeID, "error", err)
 		return nil, reject(500, ErrServerError, "could not record the answer")
 	}
-	s.recordChatAccepted(ctx, req.Sender, envelope.EnvelopeID)
+	s.recordAcceptedOrLog(ctx, req.Sender, envelope.EnvelopeID, limitMail)
 	return accepted(envelope.EnvelopeID, nil), nil
 }
 

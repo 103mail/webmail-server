@@ -227,11 +227,15 @@ Table "federation_inbox" {
   "id" bigint [pk, increment, not null]
   "sender_domain" varchar(255) [not null]
   "envelope_id" varchar(36) [not null]
+  // Which rate limit the envelope counts against: 'mail' (meetings too) or
+  // 'chat' (messages and read receipts), which are limited apart (RFC 14.8).
+  "kind" varchar(16) [not null, default: 'mail']
   "received_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
 
   indexes {
     ("sender_domain", "envelope_id") [unique, name: "sender_envelope"]
     ("received_at") [name: "received_at"]
+    ("sender_domain", "kind", "received_at") [name: "sender_kind_received"]
   }
 }
 

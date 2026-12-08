@@ -205,7 +205,7 @@ func TestReplayAndDedup(t *testing.T) {
 		t.Fatalf("alreadyAccepted = %v, %v", seen, err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := s.recordAccepted(ctx, "peer.test", "e1"); err != nil {
+		if err := s.recordAccepted(ctx, "peer.test", "e1", limitMail); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -537,36 +537,36 @@ func TestInboundRateLimitPerSender(t *testing.T) {
 	db.Clock = func() time.Time { return now }
 	ctx := context.Background()
 	s := newStoreService(t, db)
-	s.cfg.RateLimit = RateLimit{PerMinute: 3, PerDay: 5}
+	s.cfg.RateLimit = RateLimit{PerMinute: 3, PerDay: 5, ChatPerMinute: 100, ChatPerDay: 100}
 
 	accept := func(sender string, n int) {
 		t.Helper()
 		for i := 0; i < n; i++ {
-			if err := s.recordAccepted(ctx, sender, fmt.Sprintf("%s-%d-%d", sender, now.Unix(), i)); err != nil {
+			if err := s.recordAccepted(ctx, sender, fmt.Sprintf("%s-%d-%d", sender, now.Unix(), i), limitMail); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	accept("noisy.test", 3)
-	r := s.rateLimited(ctx, "noisy.test")
+	r := s.rateLimited(ctx, "noisy.test", limitMail)
 	if r == nil || r.Status != 429 || r.Code != ErrRateLimited || r.RetryAfter != 60 {
 		t.Fatalf("after 3 in a minute: %+v, want 429 rate_limited with 60 seconds", r)
 	}
-	if r := s.rateLimited(ctx, "quiet.test"); r != nil {
+	if r := s.rateLimited(ctx, "quiet.test", limitMail); r != nil {
 		t.Errorf("another peer was limited: %+v", r)
 	}
 
 	now = now.Add(45 * time.Second)
-	if r := s.rateLimited(ctx, "noisy.test"); r == nil || r.RetryAfter != 15 {
+	if r := s.rateLimited(ctx, "noisy.test", limitMail); r == nil || r.RetryAfter != 15 {
 		t.Errorf("45 seconds later: %+v, want 15 seconds left", r)
 	}
 	now = now.Add(16 * time.Second)
-	if r := s.rateLimited(ctx, "noisy.test"); r != nil {
+	if r := s.rateLimited(ctx, "noisy.test", limitMail); r != nil {
 		t.Errorf("a minute later the peer is still limited: %+v", r)
 	}
 
 	accept("noisy.test", 2)
-	r = s.rateLimited(ctx, "noisy.test")
+	r = s.rateLimited(ctx, "noisy.test", limitMail)
 	if r == nil || r.Code != ErrRateLimited || r.RetryAfter <= 60 {
 		t.Fatalf("after 5 in a day: %+v, want limited until the first of them is a day old", r)
 	}
@@ -575,10 +575,63 @@ func TestInboundRateLimitPerSender(t *testing.T) {
 	}
 }
 
-// Without a configured limit a Domain still applies one (RFC 9.10).
+// Without a configured limit a Domain still applies one, to mail and to chat
+// (RFC 9.10, 14.8).
 func TestInboundRateLimitHasDefaults(t *testing.T) {
 	s := newStoreService(t, storetest.Open(t))
-	if s.cfg.RateLimit.PerMinute != DefaultPerMinute || s.cfg.RateLimit.PerDay != DefaultPerDay {
+	if s.cfg.RateLimit != (RateLimit{PerMinute: DefaultPerMinute, PerDay: DefaultPerDay,
+		ChatPerMinute: DefaultChatPerMinute, ChatPerDay: DefaultChatPerDay}) {
 		t.Errorf("rate limit %+v, want the defaults", s.cfg.RateLimit)
+	}
+}
+
+// Chat envelopes count against a limit of their own: a busy chat does not
+// hold up mail from the same peer, nor mail a chat, and meetings count as
+// mail (RFC 14.8). The kind is what the inbound paths record.
+func TestChatIsRateLimitedApartFromMail(t *testing.T) {
+	db := storetest.Open(t)
+	ctx := context.Background()
+	s := newStoreService(t, db)
+	s.AttachChat(&recordingChats{})
+	s.cfg.RateLimit = RateLimit{PerMinute: 2, PerDay: 100, ChatPerMinute: 3, ChatPerDay: 100}
+
+	for i := 0; i < 3; i++ {
+		e := chatTo(validChatEnvelope(), "peer.test")
+		e.EnvelopeID = fmt.Sprintf("018f4d2b-9f21-7890-abcd-ef01234567%02d", i)
+		if _, r := s.receiveChat(ctx, chatRequest(t, e)); r != nil {
+			t.Fatalf("chat envelope %d: %v", i, r)
+		}
+	}
+	e := chatTo(validChatEnvelope(), "peer.test")
+	e.EnvelopeID = "018f4d2b-9f21-7890-abcd-ef0123456799"
+	if _, r := s.receiveChat(ctx, chatRequest(t, e)); r == nil || r.Status != 429 {
+		t.Errorf("a fourth chat envelope in a minute: %v, want 429", r)
+	}
+	receipt := validReceipt()
+	receipt.OriginDomain, receipt.EnvelopeID = "peer.test", "018f4d2b-9f21-7890-abcd-ef01234567b1"
+	receipt.Read.ReaderEmail = "pete@peer.test"
+	receipt.Chat.Members = []string{"pete@peer.test", "bob@example.test"}
+	receipt.Recipients = []string{"bob@example.test"}
+	if _, r := s.receiveChat(ctx, chatRequest(t, receipt)); r == nil || r.Status != 429 {
+		t.Errorf("a receipt past the chat limit: %v, want 429", r)
+	}
+	if r := s.rateLimited(ctx, "peer.test", limitMail); r != nil {
+		t.Errorf("chat used up the mail limit: %v", r)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := s.recordAccepted(ctx, "other.test", fmt.Sprintf("m%d", i), limitMail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := s.rateLimited(ctx, "other.test", limitMail); r == nil {
+		t.Error("mail past its limit was not limited")
+	}
+	if r := s.rateLimited(ctx, "other.test", limitChat); r != nil {
+		t.Errorf("mail used up the chat limit: %v", r)
+	}
+	if n, _ := store.SelectInt(ctx, db,
+		`SELECT COUNT(*) FROM "federation_inbox" WHERE "sender_domain" = 'peer.test' AND "kind" = 'chat'`); n != 3 {
+		t.Errorf("%d chat envelopes recorded as chat, want 3", n)
 	}
 }

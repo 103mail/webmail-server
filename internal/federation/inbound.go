@@ -218,7 +218,7 @@ func (s *Service) Receive(ctx context.Context, req *Request) (*Accepted, *Reject
 	}
 
 	// A replay above was answered whatever the rate; a new envelope counts.
-	if r := s.rateLimited(ctx, req.Sender); r != nil {
+	if r := s.rateLimited(ctx, req.Sender, limitMail); r != nil {
 		return nil, r
 	}
 
@@ -241,7 +241,7 @@ func (s *Service) Receive(ctx context.Context, req *Request) (*Accepted, *Reject
 		return nil, reject(404, ErrNoRecipients, "no recipient is known here")
 	}
 
-	if err := s.recordAccepted(ctx, req.Sender, envelope.EnvelopeID); err != nil {
+	if err := s.recordAccepted(ctx, req.Sender, envelope.EnvelopeID, limitMail); err != nil {
 		// The message is stored; failing the request now would cause a retry
 		// that duplicates it. Logged and accepted instead.
 		s.log.Error("could not record an accepted envelope",
@@ -327,26 +327,38 @@ func (s *Service) alreadyAccepted(ctx context.Context, sender, envelopeID string
 	return true, nil
 }
 
-// rateLimited answers 429 when a peer has had as many envelopes accepted here
-// as its limit allows, over the last minute or the last day, with how many
-// seconds remain until the oldest of them falls out of the window. Counting
-// accepted envelopes on this Domain's clock means a peer is never charged for
-// what it was refused (RFC 9.10).
-func (s *Service) rateLimited(ctx context.Context, sender string) *Rejection {
+// The rate limits an accepted envelope counts against, kept in
+// federation_inbox.kind. Chat is limited apart from mail (RFC 14.8);
+// meetings count as mail.
+const (
+	limitMail = "mail"
+	limitChat = "chat"
+)
+
+// rateLimited answers 429 when a peer has had as many envelopes of a limit
+// accepted here as it allows, over the last minute or the last day, with how
+// many seconds remain until the oldest of them falls out of the window.
+// Counting accepted envelopes on this Domain's clock means a peer is never
+// charged for what it was refused (RFC 9.10).
+func (s *Service) rateLimited(ctx context.Context, sender, limit string) *Rejection {
 	now := s.db.Now()
+	perMinute, perDay := s.cfg.RateLimit.PerMinute, s.cfg.RateLimit.PerDay
+	if limit == limitChat {
+		perMinute, perDay = s.cfg.RateLimit.ChatPerMinute, s.cfg.RateLimit.ChatPerDay
+	}
 	for _, window := range []struct {
 		limit  int
 		period time.Duration
 	}{
-		{s.cfg.RateLimit.PerMinute, time.Minute},
-		{s.cfg.RateLimit.PerDay, 24 * time.Hour},
+		{perMinute, time.Minute},
+		{perDay, 24 * time.Hour},
 	} {
 		var count int
 		var oldest store.NullTime
 		err := s.db.QueryRowContext(ctx,
 			`SELECT COUNT(*), MIN("received_at") FROM "federation_inbox" `+
-				`WHERE "sender_domain" = ? AND "received_at" > ?`,
-			sender, now.Add(-window.period)).Scan(&count, &oldest)
+				`WHERE "sender_domain" = ? AND "kind" = ? AND "received_at" > ?`,
+			sender, limit, now.Add(-window.period)).Scan(&count, &oldest)
 		if err != nil {
 			return reject(500, ErrServerError, "could not count the peer's envelopes")
 		}
@@ -357,18 +369,18 @@ func (s *Service) rateLimited(ctx context.Context, sender string) *Rejection {
 		if wait < 1 {
 			wait = 1
 		}
-		r := reject(429, ErrRateLimited, fmt.Sprintf("more than %d envelopes in %s", window.limit, window.period))
+		r := reject(429, ErrRateLimited, fmt.Sprintf("more than %d %s envelopes in %s", window.limit, limit, window.period))
 		r.RetryAfter = wait
 		return r
 	}
 	return nil
 }
 
-func (s *Service) recordAccepted(ctx context.Context, sender, envelopeID string) error {
+func (s *Service) recordAccepted(ctx context.Context, sender, envelopeID, limit string) error {
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO "federation_inbox" ("sender_domain", "envelope_id", "received_at") VALUES (?,?,?) `+
+		`INSERT INTO "federation_inbox" ("sender_domain", "envelope_id", "kind", "received_at") VALUES (?,?,?,?) `+
 			`ON CONFLICT DO NOTHING`,
-		sender, envelopeID, s.db.Now()); err != nil {
+		sender, envelopeID, limit, s.db.Now()); err != nil {
 		return fmt.Errorf("record accepted envelope: %w", err)
 	}
 	return nil
