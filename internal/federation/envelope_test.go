@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -347,10 +348,82 @@ func TestUUIDShape(t *testing.T) {
 // indexes they sit in would fragment.
 func TestUUIDsSortByTime(t *testing.T) {
 	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
-	first, _ := newUUIDAt(at)
-	second, _ := newUUIDAt(at.Add(time.Millisecond))
+	var g uuidGenerator
+	first, _ := g.next(at)
+	second, _ := g.next(at.Add(time.Millisecond))
 	if !(first < second) {
 		t.Errorf("%q should sort before %q", first, second)
+	}
+}
+
+// Ids made in the same millisecond sort in the order they were made, also
+// past the 4096 a millisecond's counter holds, and when the clock goes back
+// (RFC 9562 section 6.2).
+func TestUUIDsAreMonotonicWithinAMillisecond(t *testing.T) {
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	var g uuidGenerator
+	prev, _ := g.next(at)
+	for i := 0; i < 10000; i++ {
+		moment := at
+		if i == 5000 {
+			moment = at.Add(-time.Second)
+		}
+		id, err := g.next(moment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !validUUID(id) || id[14] != '7' {
+			t.Fatalf("id %d is %q, not a UUIDv7", i, id)
+		}
+		if !(prev < id) {
+			t.Fatalf("id %d: %q does not sort after %q", i, id, prev)
+		}
+		prev = id
+	}
+	// 10001 ids roll the counter over at least once, which borrows a
+	// millisecond or two from the future and no more.
+	if g.millis <= uint64(at.UnixMilli()) || g.millis > uint64(at.UnixMilli())+5 {
+		t.Errorf("timestamp ended at %d, want just past %d", g.millis, at.UnixMilli())
+	}
+	// A new millisecond starts a new counter.
+	if next, _ := g.next(at.Add(time.Hour)); !(prev < next) {
+		t.Errorf("%q should sort before %q", prev, next)
+	}
+}
+
+// NewUUID can be called from many goroutines at once and still hands out
+// distinct ids in one order.
+func TestNewUUIDIsSafeUnderConcurrency(t *testing.T) {
+	const workers, each = 8, 500
+	results := make([][]string, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				id, err := NewUUID()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				results[w] = append(results[w], id)
+			}
+		}(w)
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for _, ids := range results {
+		for i, id := range ids {
+			if seen[id] {
+				t.Fatalf("id %q handed out twice", id)
+			}
+			seen[id] = true
+			// Each goroutine sees its own ids in the order it made them.
+			if i > 0 && !(ids[i-1] < id) {
+				t.Fatalf("%q does not sort after %q", id, ids[i-1])
+			}
+		}
 	}
 }
 

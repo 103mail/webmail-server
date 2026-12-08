@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -17,22 +18,64 @@ import (
 // timestamp, which makes these identifiers sort by creation time. That matters
 // for the indexes they sit in: envelope ids, thread ids and message ids are all
 // inserted in roughly ascending order, so a B-tree appends rather than splits.
+//
+// Ids are also monotonic within this process: two made in the same
+// millisecond sort in the order they were made, which RFC 5.5 relies on to
+// order messages sent in the same second.
 func NewUUID() (string, error) {
-	return newUUIDAt(time.Now())
+	return uuids.next(time.Now())
 }
 
-// newUUIDAt makes a UUIDv7 for a given moment, so a test can choose it.
-func newUUIDAt(at time.Time) (string, error) {
+// uuids is the process-wide generator behind NewUUID.
+var uuids uuidGenerator
+
+// uuidGenerator makes monotonic UUIDv7s with the fixed-length dedicated
+// counter of RFC 9562 section 6.2, method 1: the 12 bits of rand_a hold a
+// counter that starts at a random value in its lower half each new
+// millisecond and is incremented for every further id in that millisecond.
+// Starting in the lower half leaves at least 2048 ids per millisecond before
+// the counter rolls over; when it does, the timestamp is moved one millisecond
+// ahead, as section 6.2 allows, so order is kept. A clock that goes back is
+// treated as still being the last millisecond seen, for the same reason. The
+// 62 bits of rand_b stay random, so ids from different processes do not
+// collide.
+type uuidGenerator struct {
+	mu      sync.Mutex
+	millis  uint64
+	counter uint16
+}
+
+const uuidCounterMax = 0x0fff
+
+// next makes the next id for a given moment, so a test can choose it.
+func (g *uuidGenerator) next(at time.Time) (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("generate uuid: %w", err)
 	}
-	millis := uint64(at.UnixMilli())
+	// A fresh counter seed: 11 random bits, so the top bit of the 12 is zero.
+	seed := binary.BigEndian.Uint16(b[6:8]) & 0x07ff
+
+	g.mu.Lock()
+	now := uint64(at.UnixMilli())
+	switch {
+	case now > g.millis:
+		g.millis, g.counter = now, seed
+	case g.counter < uuidCounterMax:
+		g.counter++
+	default:
+		g.millis++
+		g.counter = seed
+	}
+	millis, counter := g.millis, g.counter
+	g.mu.Unlock()
+
 	// 48-bit big-endian timestamp in the first six bytes.
 	binary.BigEndian.PutUint16(b[0:2], uint16(millis>>32))
 	binary.BigEndian.PutUint32(b[2:6], uint32(millis))
-	// Version 7 in the high nibble of byte 6, RFC 4122 variant in byte 8.
-	b[6] = (b[6] & 0x0f) | 0x70
+	// Version 7 in the high nibble of byte 6 and the counter in the 12 bits
+	// after it (rand_a); RFC 4122 variant in byte 8.
+	binary.BigEndian.PutUint16(b[6:8], 0x7000|counter)
 	b[8] = (b[8] & 0x3f) | 0x80
 
 	dst := make([]byte, 36)
