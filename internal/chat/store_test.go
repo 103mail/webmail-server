@@ -398,6 +398,10 @@ func TestSessions(t *testing.T) {
 	if err != nil || len(peers) != 1 || peers[0] != bobSession.ClientID {
 		t.Fatalf("SessionsForPeers = %v, %v", peers, err)
 	}
+	// An unclaimed session is not open yet; late expired unclaimed.
+	if mine, err := f.svc.SessionsForCustomer(f.ctx, bob.customerID); err != nil || len(mine) != 1 || mine[0] != bobSession.ClientID {
+		t.Fatalf("SessionsForCustomer = %v, %v", mine, err)
+	}
 	if email, err := f.svc.PrimaryAlias(f.ctx, alice.customerID); err != nil || email != alice.email {
 		t.Errorf("PrimaryAlias = %q, %v", email, err)
 	}

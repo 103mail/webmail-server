@@ -657,3 +657,34 @@ func TestHistoryOf(t *testing.T) {
 		t.Errorf("someone never invited has %+v", got)
 	}
 }
+
+// Given an occurrence the organizer moved later, when they change it again
+// or someone answers it, then it is still found by its start by the rule.
+func TestAMovedOccurrenceKeepsItsKey(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	alice := newAttendee(t, f.db, "alice@example.test", "Alice")
+	bob := newAttendee(t, f.db, "bob@example.test", "Bob")
+	meeting, err := f.svc.AddMeeting(ctx, alice.customerID, alice.mailboxID, NewMeeting{
+		Attendees: []string{"bob@example.test"}, Title: "Weekly",
+		StartTime: launch, EndTime: launch.Add(time.Hour), TimeZone: "UTC", RepeatRule: "FREQ=WEEKLY;COUNT=3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := launch.AddDate(0, 0, 7)
+	moved := second.Add(3 * time.Hour)
+	if ok, err := f.svc.UpdateMeeting(ctx, alice.customerID, meeting, Change{Occurrence: rfc3339(second), StartTime: &moved}); err != nil || !ok {
+		t.Fatalf("moving the second occurrence = %v, %v", ok, err)
+	}
+	if ok, err := f.svc.UpdateMeeting(ctx, alice.customerID, meeting, Change{Occurrence: rfc3339(second), Status: ptr("cancelled")}); err != nil || !ok {
+		t.Fatalf("cancelling the moved occurrence = %v, %v", ok, err)
+	}
+	got := f.occurrences(bob)
+	if len(got) != 3 || got[1].Status != "cancelled" || got[1].StartTime != rfc3339(moved) {
+		t.Fatalf("Bob sees %+v", got)
+	}
+	if ok, err := f.svc.SetRSVP(ctx, bob.customerID, got[1].MeetingID, "no", rfc3339(second)); err != nil || !ok {
+		t.Errorf("answering the moved occurrence = %v, %v", ok, err)
+	}
+}

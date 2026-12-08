@@ -83,9 +83,20 @@ server at it:
     sudo -u postgres psql < create.sql
     WEBMAIL_DSN=postgres://webmail:webmail@localhost/webmail ./webmail-server
 
-Schema changes to an existing database go through `dbml-tools migrate`, which
-compares the live schema against `schema/webmail.dbml` and writes the SQL to
-close the gap. Read what it generates before running it.
+Schema changes to an existing database go through `schema/migrations/`: a
+numbered script per engine, drafted with `dbml-tools migrate` from the DBML
+before and after the change, then reviewed and edited by hand, and tested
+against the schema it starts from. Run them in order with the server and the
+worker stopped:
+
+    psql -v ON_ERROR_STOP=1 -f schema/migrations/001-federated-chat-and-calendar.postgresql.sql "$WEBMAIL_DSN"
+    sqlite3 webmail.db < schema/migrations/001-federated-chat-and-calendar.sqlite.sql
+
+Each script's header says what it changes and which data it drops. Migration
+001 (chat and calendar federation) deletes every meeting made before it.
+Comparing a live database against `schema/webmail.dbml` with `dbml-tools
+migrate` is a useful check, but its output is not a migration: it also
+proposes dropping the search columns of `search.postgresql.sql`.
 
 ## Federation
 

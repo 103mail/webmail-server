@@ -136,3 +136,18 @@ another Domain is a meeting whose revisions happen not to leave the Server.
   peer replaces it, which is how a backfill sends only the latest revision
   (RFC 15.3). One still waiting to be sent or retried is not dropped, though
   RFC 15.3 allows it, so that every Domain holds every revision and answer.
+- Attendees are told of an invitation, a change of time and a cancellation as
+  RFC 15.3 asks, in-app only as ADR 7 has it: a `meeting` frame,
+  `{"type":"meeting","meetingId":"12","calendarId":"3","change":"moved","revision":4,"title":"..."}`,
+  pushed to every chat connection the attendee has open, since that is the
+  one socket the client keeps. `change` is `invited`, `moved` or `cancelled`.
+  What changed is decided after the revision is committed, by comparing the
+  highest revision with the one it replaced, so a change made here and one
+  received from the organizer's Domain are told alike, and a late or repeated
+  revision tells nobody. A new rule, zone or time of the meeting or of one
+  occurrence is a move; cancelling the meeting or an occurrence, or removing
+  the attendee, is a cancellation. The organizer is not told, nor is anyone of
+  a new title, description or document; those only make the meeting
+  `unseen`, which is also all an attendee without an open connection gets.
+  The worker, which revises a meeting to drop attendees a peer refused, tells
+  nobody.

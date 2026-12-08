@@ -226,9 +226,9 @@ func (s *Service) AddMeeting(ctx context.Context, customerID, calendarID int64, 
 	if err != nil {
 		return 0, err
 	}
-	var meetingID int64
+	var meetingID, gMeetingID int64
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
-		gMeetingID, err := store.Insert(ctx, tx,
+		gMeetingID, err = store.Insert(ctx, tx,
 			`INSERT INTO "g_meeting" ("federation_id", "organizer_email", "organizer_name", "created_at") `+
 				"VALUES (?,?,?,?)", fedID, organizer.Email, organizer.Name, s.db.Now())
 		if err != nil {
@@ -252,6 +252,7 @@ func (s *Service) AddMeeting(ctx context.Context, customerID, calendarID int64, 
 	if err != nil {
 		return 0, err
 	}
+	s.announce(ctx, gMeetingID, 0)
 	s.tellUnreachable(ctx, organizer.Email, in.Title, unreachable)
 	return meetingID, nil
 }
@@ -339,6 +340,7 @@ func (o *organizing) next() *revision {
 // or with Occurrence, changing or cancelling one occurrence (RFC 15.3, 15.6).
 func (s *Service) UpdateMeeting(ctx context.Context, customerID, meetingID int64, ch Change) (bool, error) {
 	var ok bool
+	var changed revised
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ok = false
 		o, err := s.organize(ctx, tx, customerID, meetingID)
@@ -359,10 +361,20 @@ func (s *Service) UpdateMeeting(ctx context.Context, customerID, meetingID int64
 		if err := s.revise(ctx, tx, o.meeting, o.latest, next, o.attendees, o.docs, nil, nil); err != nil {
 			return err
 		}
-		ok = true
+		ok, changed = true, revised{o.meeting.id, o.latest.number}
 		return nil
 	})
+	if err == nil && ok {
+		s.announce(ctx, changed.gMeetingID, changed.before)
+	}
 	return ok, err
+}
+
+// revised is the meeting a change revised and the revision it stood at, for
+// announcing the change once it is committed.
+type revised struct {
+	gMeetingID int64
+	before     int
 }
 
 func (s *Service) changeMeeting(r *revision, ch Change) error {
@@ -506,8 +518,9 @@ func (s *Service) AddAttendee(ctx context.Context, customerID, meetingID int64, 
 		return false, nil
 	}
 	var ok bool
+	var changed revised
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
-		ok = false
+		ok, changed = false, revised{}
 		o, err := s.organize(ctx, tx, customerID, meetingID)
 		if err != nil || o == nil {
 			return err
@@ -520,9 +533,12 @@ func (s *Service) AddAttendee(ctx context.Context, customerID, meetingID int64, 
 		if err := s.revise(ctx, tx, o.meeting, o.latest, o.next(), attendees, o.docs, nil, []string{email}); err != nil {
 			return err
 		}
-		ok = true
+		ok, changed = true, revised{o.meeting.id, o.latest.number}
 		return nil
 	})
+	if err == nil && changed.gMeetingID != 0 {
+		s.announce(ctx, changed.gMeetingID, changed.before)
+	}
 	return ok, err
 }
 
@@ -533,6 +549,7 @@ func (s *Service) AddAttendee(ctx context.Context, customerID, meetingID int64, 
 func (s *Service) RemoveAttendee(ctx context.Context, customerID, meetingID int64, email string) (bool, error) {
 	email = store.Address(email)
 	var ok bool
+	var changed revised
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ok = false
 		o, err := s.organize(ctx, tx, customerID, meetingID)
@@ -550,9 +567,12 @@ func (s *Service) RemoveAttendee(ctx context.Context, customerID, meetingID int6
 			removed, nil); err != nil {
 			return err
 		}
-		ok = true
+		ok, changed = true, revised{o.meeting.id, o.latest.number}
 		return nil
 	})
+	if err == nil && ok {
+		s.announce(ctx, changed.gMeetingID, changed.before)
+	}
 	return ok, err
 }
 

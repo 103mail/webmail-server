@@ -22,6 +22,17 @@ import (
 // ends.
 func Open(t testing.TB) *store.DB {
 	t.Helper()
+	db := OpenEmpty(t)
+	if _, err := db.CreateSchema(context.Background()); err != nil {
+		t.Fatalf("create test schema: %v", err)
+	}
+	return db
+}
+
+// OpenEmpty returns a database without any tables, closed when the test ends,
+// for a test that builds its own schema, such as an old one to migrate.
+func OpenEmpty(t testing.TB) *store.DB {
+	t.Helper()
 	dsn := "sqlite://" + filepath.Join(t.TempDir(), "webmail.db")
 	if admin := os.Getenv("WEBMAIL_TEST_POSTGRES_DSN"); admin != "" {
 		dsn = postgresSchema(t, admin)
@@ -31,9 +42,6 @@ func Open(t testing.TB) *store.DB {
 		t.Fatalf("open test database: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.CreateSchema(context.Background()); err != nil {
-		t.Fatalf("create test schema: %v", err)
-	}
 	return db
 }
 
