@@ -202,10 +202,12 @@ CREATE TABLE "federation_inbox" (
     "id" BIGSERIAL PRIMARY KEY,
     "sender_domain" varchar(255) NOT NULL,
     "envelope_id" varchar(36) NOT NULL,
+    "kind" varchar(16) NOT NULL DEFAULT 'mail',
     "received_at" timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "sender_envelope" ON "federation_inbox" ("sender_domain", "envelope_id");
 CREATE INDEX "federation_inbox_received_at" ON "federation_inbox" ("received_at");
+CREATE INDEX "sender_kind_received" ON "federation_inbox" ("sender_domain", "kind", "received_at");
 
 CREATE TABLE "federation_nonce" (
     "id" BIGSERIAL PRIMARY KEY,

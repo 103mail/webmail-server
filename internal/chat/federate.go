@@ -20,6 +20,9 @@ type Federator interface {
 	IsLocal(domain string) bool
 	// OriginFor returns the local Domain an address sends as.
 	OriginFor(senderEmail string) (*federation.LocalDomain, bool)
+	// Chat reports whether a Domain implements the chat extension. It fails
+	// when the Domain cannot be discovered.
+	Chat(ctx context.Context, domain string) (bool, error)
 	// EnqueueChat writes a chat envelope to the outbox in the caller's
 	// transaction.
 	EnqueueChat(ctx context.Context, tx *sql.Tx, out federation.ChatOutbound) error
@@ -50,6 +53,62 @@ func (s *Service) remoteByDomain(addresses []string) map[string][]string {
 // hasRemote reports whether any of the addresses lives elsewhere.
 func (s *Service) hasRemote(addresses []string) bool {
 	return len(s.remoteByDomain(addresses)) > 0
+}
+
+// discoveryTimeout bounds how long adding someone waits on their Domain's
+// descriptor, as inviting someone to a meeting does. It is ours, not the
+// RFC's.
+const discoveryTimeout = 5 * time.Second
+
+// withoutChat lists the addresses on other Domains whose descriptor says they
+// do not do chat, so they are not added and the person adding them is told
+// at once (RFC 14.1). It is called before the transaction, because it may
+// wait on the network. A Domain that cannot be discovered in time is not
+// listed: its addresses are added as before, and if its first envelope is
+// refused the sender hears of it in the chat from mailer-daemon.
+func (s *Service) withoutChat(ctx context.Context, addresses []string) []string {
+	if s.fed == nil {
+		return nil
+	}
+	known := map[string]bool{}
+	var out []string
+	for _, a := range addresses {
+		if a == "" || !s.remote(a) || federation.IsMailerDaemon(a) {
+			continue
+		}
+		domain := federation.DomainOf(a)
+		noChat, seen := known[domain]
+		if !seen {
+			check, cancel := context.WithTimeout(ctx, discoveryTimeout)
+			has, err := s.fed.Chat(check, domain)
+			cancel()
+			noChat = err == nil && !has
+			known[domain] = noChat
+		}
+		if noChat && !contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// noticeWithoutChat tells whoever added people on Domains without chat, in
+// their own copy of the chat, that those people are not in it. The notice is
+// local and never leaves this Server (RFC 14.1).
+func noticeWithoutChat(ctx context.Context, tx *sql.Tx, customerID, chatID, gChatID int64, adder string,
+	addresses []string, now time.Time) error {
+	if len(addresses) == 0 {
+		return nil
+	}
+	var domains []string
+	for _, a := range addresses {
+		if d := federation.DomainOf(a); !contains(domains, d) {
+			domains = append(domains, d)
+		}
+	}
+	body := fmt.Sprintf("%s cannot be reached in a chat: %s does not do chat. They are not in this chat.",
+		strings.Join(addresses, ", "), strings.Join(domains, ", "))
+	return writeNotice(ctx, tx, customerID, chatID, gChatID, adder, body, now)
 }
 
 // chatFacts is what every envelope says about its chat.
@@ -389,11 +448,31 @@ func (s *Service) sendReceipts(ctx context.Context, tx *sql.Tx, customerID, chat
 			ReaderEmail:  reader,
 			UpTo:         messages[len(messages)-1].fedID,
 			ReadAt:       now,
+			Later:        laterIn(ctx, tx, gChatID),
+			RelatedID:    gChatID,
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// laterIn reports whether one message of a chat comes after another, both
+// named by their federation id, in the order of RFC 5.5. A message it cannot
+// find is not later, so a receipt never moves back to it.
+func laterIn(ctx context.Context, tx *sql.Tx, gChatID int64) func(a, b string) bool {
+	sentAt := func(fedID string) (time.Time, bool) {
+		var at time.Time
+		err := tx.QueryRowContext(ctx,
+			`SELECT "created_at" FROM "g_chat_message" WHERE "g_chat_id" = ? AND "federation_id" = ? LIMIT 1`,
+			gChatID, fedID).Scan(&at)
+		return at, err == nil
+	}
+	return func(a, b string) bool {
+		atA, okA := sentAt(a)
+		atB, okB := sentAt(b)
+		return okA && okB && before(atB, b, atA, a)
+	}
 }
 
 // before is the order of a chat's messages on every Domain: by send time in

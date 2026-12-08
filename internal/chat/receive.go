@@ -465,20 +465,28 @@ func (s *Service) BounceChat(ctx context.Context, b federation.ChatBounce) error
 				}
 			}
 		}
-		gNoticeID, err := store.Insert(ctx, tx,
-			`INSERT INTO "g_chat_message" ("g_chat_id", "sender_email", "sender_name", "body", "created_at") `+
-				"VALUES (?,?,?,?,?)",
-			gChatID, "mailer-daemon@"+federation.DomainOf(sender), "Mail Delivery System", bounceText(b), now)
-		if err != nil {
-			return fmt.Errorf("write chat bounce: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO "chat_message" ("customer_id", "chat_id", "g_chat_message_id", "delivered_at") VALUES (?,?,?,?)`,
-			customerID, chatID, gNoticeID, now); err != nil {
-			return fmt.Errorf("deliver chat bounce: %w", err)
-		}
-		return nil
+		return writeNotice(ctx, tx, customerID, chatID, gChatID, sender, bounceText(b), now)
 	})
+}
+
+// writeNotice puts a message from mailer-daemon in one person's copy of a
+// chat and nobody else's. It has no federation id, so it never leaves this
+// Server (RFC 14.1, 6.5).
+func writeNotice(ctx context.Context, tx *sql.Tx, customerID, chatID, gChatID int64, about, body string,
+	now time.Time) error {
+	gNoticeID, err := store.Insert(ctx, tx,
+		`INSERT INTO "g_chat_message" ("g_chat_id", "sender_email", "sender_name", "body", "created_at") `+
+			"VALUES (?,?,?,?,?)",
+		gChatID, "mailer-daemon@"+federation.DomainOf(about), "Mail Delivery System", body, now)
+	if err != nil {
+		return fmt.Errorf("write chat notice: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO "chat_message" ("customer_id", "chat_id", "g_chat_message_id", "delivered_at") VALUES (?,?,?,?)`,
+		customerID, chatID, gNoticeID, now); err != nil {
+		return fmt.Errorf("deliver chat notice: %w", err)
+	}
+	return nil
 }
 
 func bounceText(b federation.ChatBounce) string {

@@ -14,7 +14,25 @@ import (
 )
 
 // fakeFederator hosts example.test and keeps what the chat domain enqueues.
-type fakeFederator struct{ sent []federation.ChatOutbound }
+// Every other Domain does chat unless it is in noChat, and one in down
+// cannot be discovered.
+type fakeFederator struct {
+	sent   []federation.ChatOutbound
+	noChat map[string]bool
+	down   map[string]bool
+	asked  []string
+	// inTx, when set, sees each envelope inside the transaction that
+	// enqueues it.
+	inTx func(out federation.ChatOutbound)
+}
+
+func (f *fakeFederator) Chat(ctx context.Context, domain string) (bool, error) {
+	f.asked = append(f.asked, domain)
+	if f.down[domain] {
+		return false, errors.New("discovery of " + domain + " failed")
+	}
+	return !f.noChat[domain], nil
+}
 
 func (f *fakeFederator) IsLocal(domain string) bool { return domain == "example.test" }
 func (f *fakeFederator) OriginFor(email string) (*federation.LocalDomain, bool) {
@@ -24,6 +42,9 @@ func (f *fakeFederator) OriginFor(email string) (*federation.LocalDomain, bool) 
 	return &federation.LocalDomain{Domain: "example.test"}, true
 }
 func (f *fakeFederator) EnqueueChat(ctx context.Context, tx *sql.Tx, out federation.ChatOutbound) error {
+	if f.inTx != nil {
+		f.inTx(out)
+	}
 	f.sent = append(f.sent, out)
 	return nil
 }
@@ -392,10 +413,13 @@ func TestReadingSendsReceiptsToTheWriters(t *testing.T) {
 	name := "Launch"
 	chat := newID()
 	members := []string{"alice@peer.test", "erin@acme.test", bob.email, ann.email}
-	var newestFromPeer string
+	var oldestFromPeer, newestFromPeer string
 	for i, sender := range []string{"alice@peer.test", "alice@peer.test", "erin@acme.test"} {
 		in := inbound(chat, "group", &name, members, sender, "m", f.now.Add(time.Duration(i)*time.Second), bob.email, ann.email)
 		if sender == "alice@peer.test" {
+			if oldestFromPeer == "" {
+				oldestFromPeer = in.MessageFedID
+			}
 			newestFromPeer = in.MessageFedID
 		}
 		if _, _, err := f.svc.DeliverChat(f.ctx, in); err != nil {
@@ -408,9 +432,22 @@ func TestReadingSendsReceiptsToTheWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	fed.take()
+	// A receipt can tell which of two messages of its chat is later, so the
+	// outbox can fold a queued one into it.
+	fed.inTx = func(out federation.ChatOutbound) {
+		if out.Later == nil || out.RelatedID == 0 {
+			t.Errorf("receipt without an order or a chat: %+v", out)
+			return
+		}
+		if !out.Later(newestFromPeer, oldestFromPeer) || out.Later(oldestFromPeer, newestFromPeer) ||
+			out.Later(newID(), oldestFromPeer) {
+			t.Error("Later does not follow the order of the chat")
+		}
+	}
 	if err := f.svc.MarkChatRead(f.ctx, bob.customerID, bobChat); err != nil {
 		t.Fatal(err)
 	}
+	fed.inTx = nil
 	receipts := fed.take()
 	if len(receipts) != 2 {
 		t.Fatalf("%d receipts, want one for each Domain with a writer: %+v", len(receipts), receipts)
@@ -473,5 +510,86 @@ func TestBouncesAndEditsInFederatedChats(t *testing.T) {
 	}
 	if n, _ := store.SelectInt(f.ctx, f.db, `SELECT COUNT(*) FROM "g_chat_message" WHERE "federation_id" IS NULL`); n != 1 {
 		t.Errorf("%d messages without an id, want only the local notice", n)
+	}
+}
+
+// Adding someone on a Domain whose descriptor says it does not do chat tells
+// the person adding them at once, in the chat, and does not make them a
+// member, so nothing is sent to that Domain. A Domain that cannot be
+// discovered is not held against its addresses: they are added as before
+// (RFC 14.1).
+func TestAddressesOnDomainsWithoutChatAreNotAdded(t *testing.T) {
+	f, fed := newFederatedFixture(t)
+	fed.noChat = map[string]bool{"nochat.test": true}
+	fed.down = map[string]bool{"down.test": true}
+	alice := f.person("alice@example.test", "Alice")
+	name := "Launch"
+	chatID, err := f.svc.AddChat(f.ctx, alice.customerID, alice.mailboxID, "group", &name,
+		[]string{"bob@peer.test", "dave@nochat.test", "dora@nochat.test", "dan@down.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fed.asked, ","); got != "peer.test,nochat.test,down.test" {
+		t.Errorf("descriptors asked for %s, want each Domain once", got)
+	}
+	members, err := f.svc.ListParticipants(f.ctx, alice.customerID, chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var addresses []string
+	for _, m := range members {
+		addresses = append(addresses, m.Email)
+	}
+	if !slices.Equal(addresses, []string{alice.email, "bob@peer.test", "dan@down.test"}) {
+		t.Errorf("members %v, want nobody from nochat.test", addresses)
+	}
+	for _, out := range fed.take() {
+		if out.PeerDomain == "nochat.test" || slices.Contains(out.Members, "dave@nochat.test") {
+			t.Errorf("an envelope speaks of nochat.test: %+v", out)
+		}
+	}
+	want := []string{
+		"alice@example.test: Alice created the group Launch",
+		"mailer-daemon@example.test: dave@nochat.test, dora@nochat.test cannot be reached in a chat: " +
+			"nochat.test does not do chat. They are not in this chat.",
+	}
+	if got := f.bodies(alice, chatID); !slices.Equal(got, want) {
+		t.Errorf("chat reads %q, want %q", got, want)
+	}
+
+	// Adding one later is the same, and returns no participant.
+	id, err := f.svc.AddParticipant(f.ctx, alice.customerID, chatID, "Nick@NoChat.test", "member")
+	if err != nil || id != 0 {
+		t.Fatalf("AddParticipant = %d, %v; want 0 and no error", id, err)
+	}
+	if sent := fed.take(); len(sent) != 0 {
+		t.Errorf("adding someone without chat sent %+v", sent)
+	}
+	got := f.bodies(alice, chatID)
+	if last := got[len(got)-1]; !strings.HasPrefix(last, "mailer-daemon@example.test: nick@nochat.test cannot be reached") {
+		t.Errorf("last message %q, want the notice", last)
+	}
+	if members, _ := f.svc.ListParticipants(f.ctx, alice.customerID, chatID); len(members) != 3 {
+		t.Errorf("%d members after adding nick, want 3", len(members))
+	}
+	// Someone on a Domain that does chat is added and announced.
+	if id, err := f.svc.AddParticipant(f.ctx, alice.customerID, chatID, "carol@peer.test", "member"); err != nil || id == 0 {
+		t.Fatalf("AddParticipant(carol) = %d, %v", id, err)
+	}
+	if sent := fed.take(); len(sent) == 0 {
+		t.Error("adding carol sent nothing")
+	}
+
+	// A direct chat with someone without chat holds only its creator and
+	// the notice.
+	direct, err := f.svc.AddChat(f.ctx, alice.customerID, alice.mailboxID, "direct", nil, []string{"dave@nochat.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if members, _ := f.svc.ListParticipants(f.ctx, alice.customerID, direct); len(members) != 1 {
+		t.Errorf("direct chat has %d members, want only alice", len(members))
+	}
+	if got := f.bodies(alice, direct); len(got) != 1 || !strings.HasPrefix(got[0], "mailer-daemon@example.test: dave@nochat.test") {
+		t.Errorf("direct chat reads %q", got)
 	}
 }

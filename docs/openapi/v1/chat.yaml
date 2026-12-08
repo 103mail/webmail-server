@@ -122,7 +122,10 @@ paths:
                 - participants
       responses:
         "200":
-          description: Operation succeeded, chatId is returned
+          description: >-
+            Operation succeeded, chatId is returned. A participant on another
+            Domain that does not do chat is not made a member; the chat then
+            holds a notice from mailer-daemon naming them (RFC 14.1).
           content:
             application/json:
               schema:
@@ -270,7 +273,11 @@ paths:
                 - email
       responses:
         "200":
-          description: Operation succeeded, participantId is returned
+          description: >-
+            Operation succeeded, participantId is returned. It is 0 when the
+            address is on another Domain that does not do chat: they are not
+            added, and the chat holds a notice from mailer-daemon naming them
+            (RFC 14.1).
           content:
             application/json:
               schema:

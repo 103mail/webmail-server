@@ -335,6 +335,18 @@ func (s *Service) post(ctx context.Context, row outboxRow) (int, time.Duration, 
 		return http.StatusBadRequest, 0, nil, reject(http.StatusBadRequest, ErrUnsupportedVersion,
 			fmt.Sprintf("peer %s does not speak %s", row.PeerDomain, version))
 	}
+	// A chat envelope or a receipt goes only to a Domain that advertises chat,
+	// which 0.3 alone does not say either: a Domain may do calendar and not
+	// chat (RFC 14.1).
+	if isChatKind(row.Kind) && !peer.Chat {
+		if refreshed, err := s.Peer(ctx, row.PeerDomain, true); err == nil {
+			peer = refreshed
+		}
+		if !peer.Chat {
+			return http.StatusBadRequest, 0, nil, reject(http.StatusBadRequest, ErrUnsupportedKind,
+				fmt.Sprintf("peer %s does not advertise chat", row.PeerDomain))
+		}
+	}
 	// A meeting or an answer goes only to a Domain that advertises calendar,
 	// which 0.3 alone does not say (RFC 15.1).
 	if isMeetingKind(row.Kind) && !peer.Calendar {

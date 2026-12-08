@@ -54,6 +54,11 @@ const (
 	// configuration names none (RFC 9.10).
 	DefaultPerMinute = 120
 	DefaultPerDay    = 20000
+	// Chat has limits of its own, higher because a chat makes far more and
+	// far smaller envelopes than mail, so that a busy chat cannot hold up
+	// mail from the same peer, nor mail a chat (RFC 14.8).
+	DefaultChatPerMinute = 600
+	DefaultChatPerDay    = 100000
 
 	// BackfillProbe is how often a peer that is owed messages is checked
 	// for being back. It is ours, not the RFC's (RFC 6.4).
@@ -128,7 +133,8 @@ type Config struct {
 	// WEBMAIL_CHAT_RETRY_BUDGET on a test stack only.
 	ChatRetryBudget time.Duration `json:"-"`
 	// RateLimit caps how many envelopes one peer may have accepted here per
-	// minute and per day (RFC 9.10). Zero takes the default.
+	// minute and per day (RFC 9.10), mail and chat apart (RFC 14.8). Zero
+	// takes the default.
 	RateLimit RateLimit `json:"rateLimit"`
 	// Calendar set to false turns the calendar extension off: the Domain
 	// neither advertises calendar nor accepts meetings, and its users can
@@ -136,10 +142,14 @@ type Config struct {
 	Calendar *bool `json:"calendar,omitempty"`
 }
 
-// RateLimit is the per-peer inbound limit.
+// RateLimit is the per-peer inbound limit. PerMinute and PerDay are for mail
+// and meetings, ChatPerMinute and ChatPerDay for chat messages and read
+// receipts.
 type RateLimit struct {
-	PerMinute int `json:"perMinute"`
-	PerDay    int `json:"perDay"`
+	PerMinute     int `json:"perMinute"`
+	PerDay        int `json:"perDay"`
+	ChatPerMinute int `json:"chatPerMinute"`
+	ChatPerDay    int `json:"chatPerDay"`
 }
 
 // durationFromEnv reads a Go duration such as "2m" from the environment.
@@ -379,6 +389,12 @@ func New(db *store.DB, cfg *Config, log *slog.Logger, deliverer Deliverer) (*Ser
 		}
 		if cfg.RateLimit.PerDay <= 0 {
 			cfg.RateLimit.PerDay = DefaultPerDay
+		}
+		if cfg.RateLimit.ChatPerMinute <= 0 {
+			cfg.RateLimit.ChatPerMinute = DefaultChatPerMinute
+		}
+		if cfg.RateLimit.ChatPerDay <= 0 {
+			cfg.RateLimit.ChatPerDay = DefaultChatPerDay
 		}
 	}
 	s := &Service{db: db, cfg: cfg, log: log, deliverer: deliverer, local: map[string]*LocalDomain{},

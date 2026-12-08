@@ -375,6 +375,10 @@ func (s *Service) participantsByChat(ctx context.Context, customerID int64, gCha
 }
 
 // AddChat creates a chat and gives every participant a projection.
+//
+// An address on a Domain that does not do chat is not made a member; the
+// creator finds a notice from mailer-daemon in the new chat instead (RFC
+// 14.1).
 func (s *Service) AddChat(ctx context.Context, customerID, mailboxID int64,
 	chatType string, name *string, participants []string) (int64, error) {
 	var chatID int64
@@ -383,6 +387,7 @@ func (s *Service) AddChat(ctx context.Context, customerID, mailboxID int64,
 		addresses[i] = store.Address(email)
 	}
 	participants = addresses
+	noChat := s.withoutChat(ctx, participants)
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		creator, err := store.SelectString(ctx, tx,
 			`SELECT "email" FROM "alias" WHERE "customer_id" = ? AND "mailbox_id" = ? LIMIT 1`,
@@ -411,7 +416,7 @@ func (s *Service) AddChat(ctx context.Context, customerID, mailboxID int64,
 			return fmt.Errorf("create chat projection: %w", err)
 		}
 		for _, email := range participants {
-			if email == "" || email == creator {
+			if email == "" || email == creator || contains(noChat, email) {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
@@ -440,7 +445,7 @@ func (s *Service) AddChat(ctx context.Context, customerID, mailboxID int64,
 				return err
 			}
 		}
-		return nil
+		return noticeWithoutChat(ctx, tx, customerID, chatID, gChatID, creator, noChat, s.db.Now())
 	})
 	return chatID, err
 }
@@ -574,8 +579,12 @@ func (s *Service) ListParticipants(ctx context.Context, customerID, chatID int64
 }
 
 // AddParticipant adds an address to a chat.
+//
+// An address on a Domain that does not do chat is not added: it returns 0,
+// and the caller finds a notice from mailer-daemon in the chat (RFC 14.1).
 func (s *Service) AddParticipant(ctx context.Context, customerID, chatID int64, email, role string) (int64, error) {
 	email = store.Address(email)
+	noChat := s.withoutChat(ctx, []string{email})
 	var participantID int64
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		gChatID, err := store.SelectInt(ctx, tx,
@@ -585,6 +594,13 @@ func (s *Service) AddParticipant(ctx context.Context, customerID, chatID int64, 
 		}
 		if gChatID == 0 {
 			return nil
+		}
+		if len(noChat) > 0 {
+			adder, _, err := chatAlias(ctx, tx, customerID, chatID)
+			if err != nil {
+				return err
+			}
+			return noticeWithoutChat(ctx, tx, customerID, chatID, gChatID, adder, noChat, s.db.Now())
 		}
 		participantID, err = store.Insert(ctx, tx,
 			`INSERT INTO "g_chat_participant" ("g_chat_id", "email", "role") VALUES (?,?,?)`,
