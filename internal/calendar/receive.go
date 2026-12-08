@@ -42,6 +42,7 @@ func (s *Service) DeliverMeeting(ctx context.Context, in federation.MeetingInbou
 
 	var delivered int
 	var refused []string
+	var changed revised
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		delivered, refused = 0, nil
 		m, err := s.inboundMeeting(ctx, tx, in.Meeting)
@@ -51,6 +52,10 @@ func (s *Service) DeliverMeeting(ctx context.Context, in federation.MeetingInbou
 		prev, err := latestRevision(ctx, tx, m.id)
 		if err != nil {
 			return err
+		}
+		changed = revised{gMeetingID: m.id}
+		if prev != nil {
+			changed.before = prev.number
 		}
 		var prevAttendees []string
 		if prev != nil {
@@ -96,6 +101,10 @@ func (s *Service) DeliverMeeting(ctx context.Context, in federation.MeetingInbou
 		added := without(in.Meeting.Attendees, prevAttendees)
 		return s.sendAnswersTo(ctx, tx, m, in.Meeting.Attendees, added)
 	})
+	if err == nil {
+		// A revision that is not the highest held tells nobody.
+		s.announce(ctx, changed.gMeetingID, changed.before)
+	}
 	return delivered, refused, err
 }
 

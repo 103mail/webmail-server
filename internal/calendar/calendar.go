@@ -40,6 +40,9 @@ type Service struct {
 	fed Federator
 	// notices writes the organizer's mailer-daemon messages; nil drops them.
 	notices Noticer
+	// onNotice tells attendees here of an invitation, a move or a
+	// cancellation as it happens (notify.go); nil tells nobody.
+	onNotice func(ctx context.Context, n Notice)
 }
 
 // New returns a Service. documents is the directory holding document bytes.
