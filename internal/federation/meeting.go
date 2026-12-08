@@ -432,15 +432,24 @@ const (
 func isMeetingKind(kind string) bool { return kind == outboxMeeting || kind == outboxMeetingRSVP }
 
 // AttachCalendar supplies the calendar domain. A Server that attaches it
-// advertises calendar and version 0.3 (RFC 15.1).
-func (s *Service) AttachCalendar(c CalendarDeliverer) { s.calendar = c }
+// advertises calendar and version 0.3 (RFC 15.1), unless its config turns
+// calendar off, which leaves it as if nothing was attached.
+func (s *Service) AttachCalendar(c CalendarDeliverer) {
+	if s.cfg != nil && s.cfg.Calendar != nil && !*s.cfg.Calendar {
+		return
+	}
+	s.calendar = c
+}
 
 // Calendar reports whether a peer Domain implements the calendar extension,
 // asking it again when what is pinned says no, since a peer pinned before it
 // took up calendar still looks as it did then (RFC 15.1). It fails when the
 // Domain cannot be discovered at all, which is how an address that is not
-// on a Webmail Domain looks.
+// on a Webmail Domain looks. A Server without calendar reaches nobody.
 func (s *Service) Calendar(ctx context.Context, domain string) (bool, error) {
+	if s.calendar == nil {
+		return false, nil
+	}
 	peer, err := s.Peer(ctx, domain, false)
 	if err != nil {
 		return false, err

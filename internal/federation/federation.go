@@ -130,6 +130,10 @@ type Config struct {
 	// RateLimit caps how many envelopes one peer may have accepted here per
 	// minute and per day (RFC 9.10). Zero takes the default.
 	RateLimit RateLimit `json:"rateLimit"`
+	// Calendar set to false turns the calendar extension off: the Domain
+	// neither advertises calendar nor accepts meetings, and its users can
+	// only invite people on this Server (RFC 15.1). Absent means on.
+	Calendar *bool `json:"calendar,omitempty"`
 }
 
 // RateLimit is the per-peer inbound limit.

@@ -218,6 +218,29 @@ func TestCalendarIsAdvertisedAndRemembered(t *testing.T) {
 	}
 }
 
+// A Domain whose config turns calendar off advertises no calendar even with
+// the calendar domain attached, refuses meetings, and reaches no peer's
+// calendar, so its users cannot invite anyone elsewhere (RFC 15.1).
+func TestCalendarCanBeTurnedOff(t *testing.T) {
+	db := storetest.Open(t)
+	ctx := context.Background()
+	s := newStoreService(t, db)
+	off := false
+	s.cfg.Calendar = &off
+	s.AttachCalendar(&recordingCalendar{})
+	if d, _ := s.DescriptorFor("example.test"); d.Calendar || !slices.Equal(d.Versions, []string{Version}) {
+		t.Errorf("with calendar off: %+v", d)
+	}
+	peer := &Descriptor{Domain: "peer.test", PublicKey: EncodePublicKey(make([]byte, 32)),
+		Versions: []string{Version, ChatVersion}, Calendar: true}
+	if err := s.storePeer(ctx, peer); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Calendar(ctx, "peer.test"); err != nil || ok {
+		t.Errorf("Calendar(peer.test) with calendar off = %v, %v", ok, err)
+	}
+}
+
 func meetingRequest(t *testing.T, e any, origin string) *Request {
 	t.Helper()
 	body, err := json.Marshal(e)
