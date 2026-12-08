@@ -465,10 +465,11 @@ func (s *Service) Calendar(ctx context.Context, domain string) (bool, error) {
 func advertisesCalendar(d *Descriptor) bool { return d.Calendar && d.Speaks(ChatVersion) }
 
 // EnqueueMeeting writes a revision to the outbox inside the caller's
-// transaction. A queued revision of the same meeting for the same peer and
-// recipients that has not gone out yet is dropped, since this one says
-// everything it did; that is also what makes a backfill send the latest
-// revision (RFC 15.3).
+// transaction. A revision of the same meeting for the same peer and
+// recipients that is owed, because the peer did not answer within the retry
+// budget, is dropped, since this one says everything it did; that is what
+// makes a backfill send the latest revision (RFC 15.3). One still being
+// retried is sent, so that every Domain holds every revision.
 func (s *Service) EnqueueMeeting(ctx context.Context, tx *sql.Tx, out MeetingOutbound) error {
 	if !s.Enabled() {
 		return fmt.Errorf("federation is not configured")
@@ -501,8 +502,8 @@ func (s *Service) EnqueueMeeting(ctx context.Context, tx *sql.Tx, out MeetingOut
 }
 
 // EnqueueRSVP writes an answer to the outbox inside the caller's transaction,
-// dropping a queued earlier answer by the same attendee for the same
-// occurrence and peer (RFC 15.5).
+// dropping an owed earlier answer by the same attendee for the same
+// occurrence and peer (RFC 15.5), as EnqueueMeeting does a revision.
 func (s *Service) EnqueueRSVP(ctx context.Context, tx *sql.Tx, out RSVPOutbound) error {
 	if !s.Enabled() {
 		return fmt.Errorf("federation is not configured")
@@ -561,8 +562,10 @@ func (s *Service) enqueueKind(ctx context.Context, tx *sql.Tx, kind, peer, origi
 }
 
 // supersede marks as superseded the rows of one kind, for one peer and local
-// meeting, that wait to be sent or are owed, are not leased to a worker, and
-// match. A row a worker holds is left to finish: it may be on the wire.
+// meeting, that are owed, are not leased to a worker, and match. A row that
+// waits to be sent or retried is left alone: dropping it would leave a gap in
+// the history every Domain keeps (RFC 15.3, ADR 22). A row a worker holds is
+// left to finish: it may be on the wire.
 func (s *Service) supersede(ctx context.Context, tx *sql.Tx, kind, peer string, relatedID int64,
 	match func(body []byte) bool) error {
 	if relatedID == 0 {
@@ -571,7 +574,7 @@ func (s *Service) supersede(ctx context.Context, tx *sql.Tx, kind, peer string, 
 	now := s.db.Now()
 	rows, err := tx.QueryContext(ctx,
 		`SELECT "id", "body" FROM "federation_outbox" WHERE "kind" = ? AND "peer_domain" = ? `+
-			`AND "related_id" = ? AND "status" IN ('pending', 'owed') `+
+			`AND "related_id" = ? AND "status" = 'owed' `+
 			`AND ("claimed_until" IS NULL OR "claimed_until" < ?)`, kind, peer, relatedID, now)
 	if err != nil {
 		return fmt.Errorf("list queued %s envelopes: %w", kind, err)

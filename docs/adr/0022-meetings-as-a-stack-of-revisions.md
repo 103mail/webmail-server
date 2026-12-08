@@ -131,6 +131,8 @@ another Domain is a meeting whose revisions happen not to leave the Server.
   descriptor, in the request, because RFC 15.1 asks for the organizer to be
   told at once. A Domain that cannot be discovered then is treated as no
   Webmail Domain, and the address is not invited.
-- A queued revision or answer is marked `superseded` in the outbox when a
-  later one for the same peer replaces it, which is also how a backfill sends
-  only the latest revision (RFC 15.3).
+- An owed revision or answer, one the peer did not take within the retry
+  budget, is marked `superseded` in the outbox when a later one for the same
+  peer replaces it, which is how a backfill sends only the latest revision
+  (RFC 15.3). One still waiting to be sent or retried is not dropped, though
+  RFC 15.3 allows it, so that every Domain holds every revision and answer.

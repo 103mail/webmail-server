@@ -356,10 +356,11 @@ func meetingOut(peer string, revision int) MeetingOutbound {
 		Recipients: []string{"bob@" + peer}, RelatedID: 7}
 }
 
-// What EnqueueMeeting and EnqueueRSVP write is valid, a later revision for
-// the same peer and recipients replaces one not yet sent, and so does a
-// later answer by the same attendee (RFC 15.3, 15.5). Both go out on the
-// mail loop.
+// What EnqueueMeeting and EnqueueRSVP write is valid. A later revision for
+// the same peer and recipients replaces one that is owed, and so does a
+// later answer by the same attendee, but one still waiting to be sent is
+// sent too, so that no Domain misses a revision or an answer (RFC 15.3,
+// 15.5). Both go out on the mail loop.
 func TestEnqueuedMeetingsSupersedeEachOther(t *testing.T) {
 	db := storetest.Open(t)
 	ctx := context.Background()
@@ -370,13 +371,25 @@ func TestEnqueuedMeetingsSupersedeEachOther(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	owe := func() {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE "federation_outbox" SET "status" = 'owed' `+
+			`WHERE "id" = (SELECT MAX("id") FROM "federation_outbox")`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	enqueue(func(tx *sql.Tx) error { return s.EnqueueMeeting(ctx, tx, meetingOut("peer.test", 1)) })
+	owe()
 	enqueue(func(tx *sql.Tx) error { return s.EnqueueMeeting(ctx, tx, meetingOut("other.test", 1)) })
 	enqueue(func(tx *sql.Tx) error { return s.EnqueueMeeting(ctx, tx, meetingOut("peer.test", 2)) })
+	enqueue(func(tx *sql.Tx) error { return s.EnqueueMeeting(ctx, tx, meetingOut("peer.test", 3)) })
 	answer := RSVPOutbound{PeerDomain: "peer.test", OriginDomain: "example.test",
 		MeetingFedID: "018f4d2b-9f21-7890-abcd-ef01234567c1", OrganizerEmail: "pete@peer.test",
 		AttendeeEmail: "alice@example.test", Answer: "yes", Revision: 2, AnsweredAt: time.Now(),
 		Recipients: []string{"pete@peer.test"}, RelatedID: 8}
+	enqueue(func(tx *sql.Tx) error { return s.EnqueueRSVP(ctx, tx, answer) })
+	owe()
+	answer.Answer = "maybe"
 	enqueue(func(tx *sql.Tx) error { return s.EnqueueRSVP(ctx, tx, answer) })
 	answer.Answer = "no"
 	enqueue(func(tx *sql.Tx) error { return s.EnqueueRSVP(ctx, tx, answer) })
@@ -416,7 +429,9 @@ func TestEnqueuedMeetingsSupersedeEachOther(t *testing.T) {
 	}
 	want := []string{
 		"meeting/peer.test/superseded", "meeting/other.test/pending", "meeting/peer.test/pending",
+		"meeting/peer.test/pending",
 		"meeting_rsvp/peer.test/superseded", "meeting_rsvp/peer.test/pending", "meeting_rsvp/peer.test/pending",
+		"meeting_rsvp/peer.test/pending",
 	}
 	if !slices.Equal(statuses, want) {
 		t.Errorf("outbox = %v\nwant     %v", statuses, want)
