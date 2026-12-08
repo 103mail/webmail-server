@@ -8,8 +8,9 @@ import (
 
 // ControlHandler serves the read-only controls the end-to-end suite uses to
 // see what a Domain did: which envelopes it sent where, which accounts it
-// holds, which peer keys it pinned, how often it stores a file's bytes, and
-// who is on its federated threads (ADR 20). It is never part of Handler. cmd/webmail-server serves it on
+// holds, which peer keys it pinned, how often it stores a file's bytes, who
+// is on its federated threads, and the history of the meetings an address is
+// on (ADR 20). It is never part of Handler. cmd/webmail-server serves it on
 // its own listener, and only when WEBMAIL_CONTROL_ADDR is set, so no public
 // hostname can reach it.
 //
@@ -63,6 +64,14 @@ func (s *Server) ControlHandler() http.Handler {
 			return
 		}
 		s.respond(w, http.StatusOK, threads)
+	})
+	mux.HandleFunc("GET /control/meetings", func(w http.ResponseWriter, r *http.Request) {
+		meetings, err := s.calendar.HistoryOf(r.Context(), r.URL.Query().Get("member"))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		s.respond(w, http.StatusOK, meetings)
 	})
 	return mux
 }

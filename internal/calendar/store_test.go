@@ -602,3 +602,58 @@ func TestReceivingRevisions(t *testing.T) {
 		t.Error("someone left out answered")
 	}
 }
+
+// The history of a meeting starts, for each attendee, at the revision that
+// invited them and ends, for someone removed, at the one that removed them
+// (RFC 15.3, 15.4), and lists every answer held, oldest first.
+func TestHistoryOf(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	alice := newAttendee(t, f.db, "alice@example.test", "Alice")
+	newAttendee(t, f.db, "bob@example.test", "Bob")
+	newAttendee(t, f.db, "carol@example.test", "Carol")
+	meetingID, err := f.svc.AddMeeting(ctx, alice.customerID, alice.mailboxID, NewMeeting{
+		Attendees: []string{"bob@example.test"}, Title: "Roadmap",
+		StartTime: launch, EndTime: launch.Add(time.Hour), TimeZone: "Europe/Amsterdam",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := launch.Add(2 * time.Hour)
+	if _, err := f.svc.UpdateMeeting(ctx, alice.customerID, meetingID, Change{StartTime: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AddAttendee(ctx, alice.customerID, meetingID, "carol@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveAttendee(ctx, alice.customerID, meetingID, "bob@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UpdateMeeting(ctx, alice.customerID, meetingID, Change{Status: ptr("cancelled")}); err != nil {
+		t.Fatal(err)
+	}
+	revisions := func(member string) string {
+		t.Helper()
+		got, err := f.svc.HistoryOf(ctx, member)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("HistoryOf(%s) = %+v, %v", member, got, err)
+		}
+		var out []string
+		for _, r := range got[0].Revisions {
+			out = append(out, fmt.Sprintf("%d %s", r.Revision, r.Status))
+		}
+		return strings.Join(out, ",")
+	}
+	if got := revisions("alice@example.test"); got != "1 confirmed,2 confirmed,3 confirmed,4 confirmed,5 cancelled" {
+		t.Errorf("Alice's history = %s", got)
+	}
+	if got := revisions("bob@example.test"); got != "1 confirmed,2 confirmed,3 confirmed,4 confirmed" {
+		t.Errorf("Bob's history = %s", got)
+	}
+	if got := revisions("carol@example.test"); got != "3 confirmed,4 confirmed,5 cancelled" {
+		t.Errorf("Carol's history = %s", got)
+	}
+	if got, _ := f.svc.HistoryOf(ctx, "nobody@example.test"); len(got) != 0 {
+		t.Errorf("someone never invited has %+v", got)
+	}
+}

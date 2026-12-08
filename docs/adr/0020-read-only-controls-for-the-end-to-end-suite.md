@@ -26,6 +26,10 @@ its own, set by `WEBMAIL_CONTROL_ADDR`:
   and how many attachments refer to them, never the bytes or the file names.
 - `GET /control/threads?member=` lists the federated threads an address is on,
   with their federation id and members, never the subject or content.
+- `GET /control/meetings?member=` lists the meetings an address is on, each
+  with the revisions its Domain holds from the one that invited the address
+  (status, times, attendees) and every answer held, never the title or
+  description. A meeting's history is not in the public API yet.
 
 It is off unless the variable is set, and it is never routed through the
 public handler, so no Federation hostname can serve it. It has no
