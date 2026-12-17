@@ -101,6 +101,20 @@ func TestTasksThroughTheAPI(t *testing.T) {
 		milk.ChangedAt != "2026-01-01T10:00:00+00:00" {
 		t.Fatalf("POST task = %d %+v", status, milk)
 	}
+	var labelled task.Task
+	if status := a.taskCall(bob, http.MethodPut, "task/"+id(milk.TaskID),
+		`{"categories":["Red category"," Errands ","errands"],"assignee":"Alice@Example.test"}`, &labelled); status != 200 ||
+		len(labelled.Categories) != 2 || labelled.Categories[1] != "Errands" || labelled.Assignee == nil ||
+		*labelled.Assignee != alice {
+		t.Fatalf("Bob's categories and assignee = %d %+v", status, labelled)
+	}
+	if status := a.taskCall(bob, http.MethodPut, "task/"+id(milk.TaskID), `{"assignee":"carol@example.test"}`, nil); status != 400 {
+		t.Errorf("assigning someone who is not a member: %d", status)
+	}
+	if status := a.taskCall(bob, http.MethodPut, "task/"+id(milk.TaskID), `{"categories":null,"assignee":null}`, &labelled); status != 200 ||
+		len(labelled.Categories) != 0 || labelled.Assignee != nil {
+		t.Errorf("clearing categories and assignee = %d %+v", status, labelled)
+	}
 	if status := a.taskCall(alice, http.MethodPost, "task/"+listID, `{"note":"no title"}`, nil); status != 400 {
 		t.Errorf("a task without a title: %d", status)
 	}

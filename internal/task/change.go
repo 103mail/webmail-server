@@ -214,15 +214,20 @@ func (s *Service) taskChange(ctx context.Context, customerID, gTaskID int64) ([]
 	if err != nil {
 		return nil, err
 	}
+	members, err := membersOf(ctx, s.db, st.task.gListID)
+	if err != nil {
+		return nil, err
+	}
 	var out []Task
 	for _, p := range ps {
 		mines, err := minesOf(ctx, s.db, p.mailboxID)
 		if err != nil {
 			return nil, err
 		}
-		t := render(st, p.id, mines[gTaskID])
+		t := render(st, p.id, mines[gTaskID], members)
 		if p.deletedAt.Valid {
-			t = Task{TaskID: gTaskID, ListID: p.id, FederationID: st.task.fedID, Steps: []Step{}, Deleted: true}
+			t = Task{TaskID: gTaskID, ListID: p.id, FederationID: st.task.fedID, Steps: []Step{}, Categories: []string{},
+				Deleted: true}
 		}
 		out = append(out, t)
 	}

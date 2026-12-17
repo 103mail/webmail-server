@@ -250,6 +250,19 @@ func taskInput(req *request) (task.TaskInput, bool) {
 			in.Repeat.Value = &rep
 		}
 	}
+	if in.Assignee, ok = req.nullableStr("assignee"); !ok {
+		return in, false
+	}
+	if raw, present := req.Data["categories"]; present {
+		categories := []string{}
+		if raw != nil && !remarshal(raw, &categories) {
+			return in, false
+		}
+		if categories == nil {
+			categories = []string{}
+		}
+		in.Categories = &categories
+	}
 	if raw, present := req.Data["steps"]; present && raw != nil {
 		var steps []task.Step
 		if !remarshal(raw, &steps) {

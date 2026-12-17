@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -123,6 +124,16 @@ func TestTaskEnvelopeFieldRules(t *testing.T) {
 		"a repeat every 0":   func(e *TaskEnvelope) { e.Task.Repeat.Every = 0 },
 		"an unknown unit":    func(e *TaskEnvelope) { e.Task.Repeat.Unit = "hour" },
 		"an unknown weekday": func(e *TaskEnvelope) { e.Task.Repeat.Weekdays = []string{"xx"} },
+		"a category twice":   func(e *TaskEnvelope) { e.Task.Categories = []string{"Work", "work"} },
+		"an empty category":  func(e *TaskEnvelope) { e.Task.Categories = []string{""} },
+		"a padded category":  func(e *TaskEnvelope) { e.Task.Categories = []string{" Work"} },
+		"a long category":    func(e *TaskEnvelope) { e.Task.Categories = []string{strings.Repeat("x", 256)} },
+		"26 categories": func(e *TaskEnvelope) {
+			for i := 0; i < 26; i++ {
+				e.Task.Categories = append(e.Task.Categories, fmt.Sprint("c", i))
+			}
+		},
+		"an assignee that is no address": func(e *TaskEnvelope) { e.Task.Assignee = "bob" },
 	}
 	for name, change := range tasks {
 		e := validTask()
@@ -135,6 +146,12 @@ func TestTaskEnvelopeFieldRules(t *testing.T) {
 		if r := e.Validate(); r == nil {
 			t.Errorf("task with %s was accepted", name)
 		}
+	}
+	labelled := validTask()
+	labelled.Task.Categories = []string{"Red category", "Shopping"}
+	labelled.Task.Assignee = "alice@peer.test"
+	if r := labelled.Validate(); r != nil {
+		t.Errorf("a task with categories and an assignee: %v", r)
 	}
 	history := validTask()
 	history.History = true

@@ -33,7 +33,13 @@ type TaskInput struct {
 	DueDate     Opt[string]
 	Repeat      Opt[Repeat]
 	Steps       *[]Step
-	Position    *float64
+	// Categories replaces the task's categories; empty names and later
+	// duplicates are dropped.
+	Categories *[]string
+	// Assignee assigns the task to a member of its list; null or "" is
+	// nobody.
+	Assignee Opt[string]
+	Position *float64
 	// MyDay and RemindAt are the customer's own (RFC 16.7).
 	MyDay    Opt[string]
 	RemindAt Opt[time.Time]
@@ -52,7 +58,7 @@ type TaskInput struct {
 // shared reports whether the input changes anything every member sees.
 func (in *TaskInput) shared() bool {
 	return in.Title != nil || in.Note != nil || in.IsImportant != nil || in.IsDone != nil || in.DueDate.Set ||
-		in.Repeat.Set || in.Steps != nil || in.Position != nil
+		in.Repeat.Set || in.Steps != nil || in.Categories != nil || in.Assignee.Set || in.Position != nil
 }
 
 // own reports whether the input changes anything that is the customer's own.
@@ -77,8 +83,9 @@ func (s *Service) changedAt(in *TaskInput) string {
 }
 
 // apply writes the shared fields of an input onto a revision, checking them
-// as RFC 16.3 does.
-func apply(r *revision, in *TaskInput, at string) error {
+// as RFC 16.3 does. members are the members of the task's list, whom alone
+// a task can be assigned to.
+func apply(r *revision, in *TaskInput, at string, members []string) error {
 	if in.Title != nil {
 		r.title = *in.Title
 	}
@@ -157,6 +164,32 @@ func apply(r *revision, in *TaskInput, at string) error {
 		}
 		r.steps = steps
 	}
+	if in.Categories != nil {
+		categories := []string{}
+		seen := map[string]bool{}
+		for _, c := range *in.Categories {
+			c = strings.TrimSpace(c)
+			if c == "" || seen[strings.ToLower(c)] {
+				continue
+			}
+			seen[strings.ToLower(c)] = true
+			categories = append(categories, c)
+		}
+		if err := federation.ValidateCategories(categories); err != nil {
+			return badInput("%v", err)
+		}
+		r.categories = categories
+	}
+	if in.Assignee.Set {
+		r.assignee = ""
+		if in.Assignee.Value != nil && strings.TrimSpace(*in.Assignee.Value) != "" {
+			a := strings.ToLower(strings.TrimSpace(*in.Assignee.Value))
+			if !contains(members, a) {
+				return badInput("a task is assigned to a member of its list")
+			}
+			r.assignee = a
+		}
+	}
 	if in.Position != nil {
 		if math.IsNaN(*in.Position) || math.IsInf(*in.Position, 0) {
 			return badInput("position is a number")
@@ -184,7 +217,17 @@ func (s *Service) writeRevision(ctx context.Context, tx *sql.Tx, r *revision) er
 	if err != nil {
 		return fmt.Errorf("serialize steps: %w", err)
 	}
-	var due, doneAt any
+	if r.categories == nil {
+		r.categories = []string{}
+	}
+	categories, err := json.Marshal(r.categories)
+	if err != nil {
+		return fmt.Errorf("serialize categories: %w", err)
+	}
+	var due, doneAt, assignee any
+	if r.assignee != "" {
+		assignee = r.assignee
+	}
 	if r.due != nil {
 		due = *r.due
 	}
@@ -193,10 +236,10 @@ func (s *Service) writeRevision(ctx context.Context, tx *sql.Tx, r *revision) er
 	}
 	r.id, err = store.Insert(ctx, tx,
 		`INSERT INTO "g_task_revision" ("g_task_id", "revision_id", "status", "title", "notes", "is_important", `+
-			`"is_done", "done_at", "due_date", "repeat", "steps", "position", "changed_at", "changed_by", "created_at") `+
-			`VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`"is_done", "done_at", "due_date", "repeat", "steps", "categories", "assignee", "position", "changed_at", `+
+			`"changed_by", "created_at") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.gTaskID, strings.ToLower(r.revisionID), r.status, r.title, r.note, r.important, r.done, doneAt, due, repeat,
-		string(steps), r.position, r.changedAt, r.changedBy, s.db.Now())
+		string(steps), string(categories), assignee, r.position, r.changedAt, r.changedBy, s.db.Now())
 	if err != nil {
 		return fmt.Errorf("create task revision: %w", err)
 	}
@@ -317,6 +360,9 @@ func (s *Service) createIn(ctx context.Context, tx *sql.Tx, h *holding, fedID, r
 	if base != nil {
 		b := *base
 		b.revisionID, b.status, b.changedAt, b.changedBy = revisionID, statusActive, at, h.self()
+		if !contains(h.latest.members, b.assignee) {
+			b.assignee = "" // only a member of the list it moved to keeps it
+		}
 		r = &b
 	}
 	if in.Position == nil && base == nil {
@@ -331,7 +377,7 @@ func (s *Service) createIn(ctx context.Context, tx *sql.Tx, h *holding, fedID, r
 			r.position = highest.Float64 + 1
 		}
 	}
-	if err := apply(r, in, at); err != nil {
+	if err := apply(r, in, at, h.latest.members); err != nil {
 		return 0, err
 	}
 	created, _ := federation.ParseTimestamp(at)
@@ -394,7 +440,7 @@ func (s *Service) getTask(ctx context.Context, customerID, listID, gTaskID int64
 	if err != nil {
 		return nil, err
 	}
-	t := render(st, h.p.id, mines[gTaskID])
+	t := render(st, h.p.id, mines[gTaskID], h.latest.members)
 	return &t, nil
 }
 
@@ -424,7 +470,8 @@ func (s *Service) UpdateTask(ctx context.Context, customerID, gTaskID int64, in 
 			next := *th.st.win
 			next.revisionID, next.changedAt, next.changedBy = revisionID, at, th.self()
 			next.steps = append([]federation.TaskStep(nil), th.st.win.steps...)
-			if err := apply(&next, &in, at); err != nil {
+			next.categories = append([]string(nil), th.st.win.categories...)
+			if err := apply(&next, &in, at, th.latest.members); err != nil {
 				return err
 			}
 			if err := s.writeRevision(ctx, tx, &next); err != nil {
@@ -481,6 +528,7 @@ func (s *Service) move(ctx context.Context, tx *sql.Tx, customerID int64, th *ta
 	}
 	base := *th.st.win
 	base.steps = append([]federation.TaskStep(nil), th.st.win.steps...)
+	base.categories = append([]string(nil), th.st.win.categories...)
 	newID, err := s.createIn(ctx, tx, target, fedID, firstID, &carried, &base)
 	if err != nil {
 		return err

@@ -518,7 +518,7 @@ func TestArraysAreNeverNull(t *testing.T) {
 // onlyNullableNulls reports whether every null in a JSON text is a field
 // the API documents as nullable.
 func onlyNullableNulls(raw string) bool {
-	for _, field := range []string{"doneAt", "dueDate", "repeat", "myDay", "myDayAt", "remindAt", "remindedAt"} {
+	for _, field := range []string{"doneAt", "dueDate", "repeat", "myDay", "myDayAt", "remindAt", "remindedAt", "assignee"} {
 		raw = strings.ReplaceAll(raw, `"`+field+`":null`, "")
 	}
 	return !strings.Contains(raw, "null")

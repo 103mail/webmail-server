@@ -425,6 +425,8 @@ CREATE TABLE "g_task_revision" (
     "due_date" varchar(10),
     "repeat" text,
     "steps" text NOT NULL,
+    "categories" text NOT NULL DEFAULT '[]',
+    "assignee" varchar(255),
     "position" double precision NOT NULL DEFAULT 0,
     "changed_at" varchar(24) NOT NULL,
     "changed_by" varchar(255) NOT NULL,

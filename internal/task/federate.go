@@ -122,6 +122,8 @@ func toWireTask(t taskRow, r *revision) federation.Task {
 		Due:          r.due,
 		Repeat:       r.repeat,
 		Steps:        r.steps,
+		Categories:   r.categories,
+		Assignee:     r.assignee,
 		Position:     r.position,
 	}
 	if r.done && r.doneAt.Valid {

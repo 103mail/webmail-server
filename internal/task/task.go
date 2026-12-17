@@ -157,16 +157,21 @@ type Task struct {
 	DueDate      *string `json:"dueDate"`
 	Repeat       *Repeat `json:"repeat"`
 	Steps        []Step  `json:"steps"`
-	Position     float64 `json:"position"`
-	MyDay        *string `json:"myDay"`
-	MyDayAt      *string `json:"myDayAt"`
-	RemindAt     *string `json:"remindAt"`
-	RemindedAt   *string `json:"remindedAt"`
-	CreatedAt    string  `json:"createdAt"`
-	CreatedBy    string  `json:"createdBy"`
-	ChangedAt    string  `json:"changedAt"`
-	ChangedBy    string  `json:"changedBy"`
-	Deleted      bool    `json:"deleted,omitempty"`
+	// Categories are the task's category names, [] for none (RFC 16.3).
+	Categories []string `json:"categories"`
+	// Assignee is the member the task is assigned to, or nil. Someone no
+	// longer in the list is shown as nobody.
+	Assignee   *string `json:"assignee"`
+	Position   float64 `json:"position"`
+	MyDay      *string `json:"myDay"`
+	MyDayAt    *string `json:"myDayAt"`
+	RemindAt   *string `json:"remindAt"`
+	RemindedAt *string `json:"remindedAt"`
+	CreatedAt  string  `json:"createdAt"`
+	CreatedBy  string  `json:"createdBy"`
+	ChangedAt  string  `json:"changedAt"`
+	ChangedBy  string  `json:"changedBy"`
+	Deleted    bool    `json:"deleted,omitempty"`
 }
 
 // Changes is what changed for a customer since a cursor.
@@ -501,6 +506,8 @@ type revision struct {
 	due        *string
 	repeat     *Repeat
 	steps      []federation.TaskStep
+	categories []string
+	assignee   string // lowercase, empty for nobody
 	position   float64
 	changedAt  string
 	changedBy  string
@@ -537,7 +544,8 @@ const stateColumns = `"g_task"."id", "g_task"."federation_id", "g_task"."g_task_
 	`"g_task"."created_at", "g_task_revision"."id", "g_task_revision"."revision_id", "g_task_revision"."status", ` +
 	`"g_task_revision"."title", "g_task_revision"."notes", "g_task_revision"."is_important", ` +
 	`"g_task_revision"."is_done", "g_task_revision"."done_at", "g_task_revision"."due_date", ` +
-	`"g_task_revision"."repeat", "g_task_revision"."steps", "g_task_revision"."position", ` +
+	`"g_task_revision"."repeat", "g_task_revision"."steps", "g_task_revision"."categories", ` +
+	`"g_task_revision"."assignee", "g_task_revision"."position", ` +
 	`"g_task_revision"."changed_at", "g_task_revision"."changed_by"`
 
 // statesWhere reads the tasks a condition on g_task picks, each decided by
@@ -553,11 +561,11 @@ func statesWhere(ctx context.Context, q store.Queryer, where string, args ...any
 	for rows.Next() {
 		var t taskRow
 		var r revision
-		var due, repeat sql.NullString
-		var steps string
+		var due, repeat, assignee sql.NullString
+		var steps, categories string
 		if err := rows.Scan(&t.id, &t.fedID, &t.gListID, &t.createdBy, &t.createdAt, &r.id, &r.revisionID,
-			&r.status, &r.title, &r.note, &r.important, &r.done, &r.doneAt, &due, &repeat, &steps, &r.position,
-			&r.changedAt, &r.changedBy); err != nil {
+			&r.status, &r.title, &r.note, &r.important, &r.done, &r.doneAt, &due, &repeat, &steps, &categories,
+			&assignee, &r.position, &r.changedAt, &r.changedBy); err != nil {
 			return nil, fmt.Errorf("scan task: %w", err)
 		}
 		r.gTaskID = t.id
@@ -574,6 +582,10 @@ func statesWhere(ctx context.Context, q store.Queryer, where string, args ...any
 		if err := json.Unmarshal([]byte(steps), &r.steps); err != nil {
 			return nil, fmt.Errorf("read steps of task revision %d: %w", r.id, err)
 		}
+		if err := json.Unmarshal([]byte(categories), &r.categories); err != nil {
+			return nil, fmt.Errorf("read categories of task revision %d: %w", r.id, err)
+		}
+		r.assignee = assignee.String
 		if len(out) == 0 || out[len(out)-1].task.id != t.id {
 			out = append(out, &state{task: t})
 		}
@@ -619,8 +631,9 @@ func minesOf(ctx context.Context, q store.Queryer, mailboxID int64) (map[int64]m
 	return out, rows.Err()
 }
 
-// render is a task as the holder of listID sees it.
-func render(st *state, listID int64, m mine) Task {
+// render is a task as the holder of listID sees it, members being the
+// members of the list now.
+func render(st *state, listID int64, m mine, members []string) Task {
 	r := st.win
 	t := Task{
 		TaskID:       st.task.id,
@@ -634,6 +647,7 @@ func render(st *state, listID int64, m mine) Task {
 		DueDate:      r.due,
 		Repeat:       r.repeat,
 		Steps:        make([]Step, 0, len(r.steps)),
+		Categories:   append([]string{}, r.categories...),
 		Position:     r.position,
 		MyDayAt:      rfc3339Ptr(m.myDayAt),
 		RemindAt:     rfc3339Ptr(m.remindAt),
@@ -649,6 +663,10 @@ func render(st *state, listID int64, m mine) Task {
 	}
 	if at, err := federation.ParseTimestamp(r.changedAt); err == nil {
 		t.ChangedAt = rfc3339(at)
+	}
+	if r.assignee != "" && contains(members, r.assignee) {
+		a := r.assignee
+		t.Assignee = &a
 	}
 	for _, s := range r.steps {
 		t.Steps = append(t.Steps, Step{ID: s.ID, Title: s.Title, IsDone: s.Done})
@@ -698,15 +716,28 @@ func (s *Service) tasksOf(ctx context.Context, q store.Queryer, p *projection, d
 	if err != nil {
 		return nil, err
 	}
+	members, err := membersOf(ctx, q, p.gListID)
+	if err != nil {
+		return nil, err
+	}
 	out := []Task{}
 	for _, st := range states {
 		if st.deleted && !deleted {
 			continue
 		}
-		out = append(out, render(st, p.id, mines[st.task.id]))
+		out = append(out, render(st, p.id, mines[st.task.id], members))
 	}
 	sortTasks(out)
 	return out, nil
+}
+
+// membersOf returns the members of a list at its latest revision.
+func membersOf(ctx context.Context, q store.Queryer, gListID int64) ([]string, error) {
+	r, err := latestRevision(ctx, q, gListID)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	return r.members, nil
 }
 
 func contains(list []string, address string) bool {
