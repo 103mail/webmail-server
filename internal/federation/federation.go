@@ -140,6 +140,10 @@ type Config struct {
 	// neither advertises calendar nor accepts meetings, and its users can
 	// only invite people on this Server (RFC 15.1). Absent means on.
 	Calendar *bool `json:"calendar,omitempty"`
+	// Tasks set to false turns the tasks extension off in the same way: the
+	// Domain neither advertises tasks nor accepts lists, and its users can
+	// only share lists with people on this Server (RFC 16.1). Absent means on.
+	Tasks *bool `json:"tasks,omitempty"`
 }
 
 // RateLimit is the per-peer inbound limit. PerMinute and PerDay are for mail
@@ -350,6 +354,9 @@ type Service struct {
 	// calendar is nil on a Server without the calendar domain, which then
 	// neither advertises calendar nor accepts meetings (RFC 15.1).
 	calendar CalendarDeliverer
+	// tasks is nil on a Server without the tasks domain, which then neither
+	// advertises tasks nor accepts lists (RFC 16.1).
+	tasks TaskDeliverer
 
 	// reachable reports whether a peer answers, which is when it is backfilled
 	// (RFC 6.4). Tests replace it; it is fetchDescriptor otherwise.
@@ -486,9 +493,9 @@ func (s *Service) Attach(d Deliverer) { s.deliverer = d }
 func (s *Service) AttachChat(c ChatDeliverer) { s.chats = c }
 
 // Versions are the protocol versions this Server speaks: 0.2, and 0.3 when
-// it does chat (RFC 10, 14.1).
+// it does chat, calendar or tasks (RFC 10, 14.1, 15.1, 16.1).
 func (s *Service) Versions() []string {
-	if s.chats == nil && s.calendar == nil {
+	if s.chats == nil && s.calendar == nil && s.tasks == nil {
 		return []string{Version}
 	}
 	return []string{Version, ChatVersion}
@@ -542,6 +549,7 @@ func (s *Service) DescriptorFor(domain string) (*Descriptor, bool) {
 		Registrar:          false,
 		Chat:               s.chats != nil,
 		Calendar:           s.calendar != nil,
+		Tasks:              s.tasks != nil,
 		MaxEnvelopeBytes:   s.cfg.MaxEnvelopeBytes,
 		MaxAttachmentBytes: s.cfg.MaxAttachmentBytes,
 	}, true
@@ -633,15 +641,16 @@ func (s *Service) cachedPeer(ctx context.Context, domain string) (*Descriptor, t
 	var (
 		publicKey, previous, versions string
 		registrar, chat, calendar     bool
+		tasks                         bool
 		envelopeCap, attachmentCap    int64
 		discoveredAt, failedAt        sql.NullTime
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT "public_key", "previous_public_keys", "versions", "is_registrar", `+
 			`"max_envelope_bytes", "max_attachment_bytes", "discovered_at", "discovery_failed_at", `+
-			`"has_chat", "has_calendar" FROM "domain" WHERE "name" = ? AND "is_local" = FALSE LIMIT 1`, domain).
+			`"has_chat", "has_calendar", "has_tasks" FROM "domain" WHERE "name" = ? AND "is_local" = FALSE LIMIT 1`, domain).
 		Scan(&publicKey, &previous, &versions, &registrar, &envelopeCap, &attachmentCap,
-			&discoveredAt, &failedAt, &chat, &calendar)
+			&discoveredAt, &failedAt, &chat, &calendar, &tasks)
 	if err == sql.ErrNoRows {
 		return nil, time.Time{}, time.Time{}, nil
 	}
@@ -661,6 +670,7 @@ func (s *Service) cachedPeer(ctx context.Context, domain string) (*Descriptor, t
 		MaxAttachmentBytes: attachmentCap,
 		Chat:               chat,
 		Calendar:           calendar,
+		Tasks:              tasks,
 	}, discoveredAt.Time, failedAt.Time, nil
 }
 
@@ -670,16 +680,16 @@ func (s *Service) cachedPeer(ctx context.Context, domain string) (*Descriptor, t
 func (s *Service) storePeer(ctx context.Context, d *Descriptor) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO "domain" ("name", "is_local", "public_key", "previous_public_keys", "versions", `+
-			`"is_registrar", "max_envelope_bytes", "max_attachment_bytes", "discovered_at", "has_chat", "has_calendar") `+
-			"VALUES (?,FALSE,?,?,?,?,?,?,?,?,?) "+
+			`"is_registrar", "max_envelope_bytes", "max_attachment_bytes", "discovered_at", "has_chat", "has_calendar", "has_tasks") `+
+			"VALUES (?,FALSE,?,?,?,?,?,?,?,?,?,?) "+
 			`ON CONFLICT ("name") DO UPDATE SET "public_key" = "excluded"."public_key", `+
 			`"previous_public_keys" = "excluded"."previous_public_keys", "versions" = "excluded"."versions", `+
 			`"is_registrar" = "excluded"."is_registrar", "max_envelope_bytes" = "excluded"."max_envelope_bytes", `+
 			`"max_attachment_bytes" = "excluded"."max_attachment_bytes", `+
 			`"discovered_at" = "excluded"."discovered_at", "discovery_failed_at" = NULL, `+
-			`"has_chat" = "excluded"."has_chat", "has_calendar" = "excluded"."has_calendar"`,
+			`"has_chat" = "excluded"."has_chat", "has_calendar" = "excluded"."has_calendar", "has_tasks" = "excluded"."has_tasks"`,
 		d.Domain, d.PublicKey, strings.Join(d.PreviousPublicKeys, ","), strings.Join(d.Versions, ","),
-		d.Registrar, d.EnvelopeCap(), d.AttachmentCap(), s.db.Now(), d.Chat, d.Calendar)
+		d.Registrar, d.EnvelopeCap(), d.AttachmentCap(), s.db.Now(), d.Chat, d.Calendar, d.Tasks)
 	if err != nil {
 		return fmt.Errorf("cache peer %s: %w", d.Domain, err)
 	}

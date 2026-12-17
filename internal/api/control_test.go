@@ -33,7 +33,7 @@ func TestControlHandler(t *testing.T) {
 	}
 	// No federation configured, as on a Domain that does not federate.
 	s := New(&config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), auth.New(db),
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil)
 	h := s.ControlHandler()
 
 	var accounts []auth.Account
@@ -109,7 +109,7 @@ func TestControlsShowFilesAndThreads(t *testing.T) {
 // (RFC 6.3, 6.4).
 func TestRateLimitedAnswerSaysHowLong(t *testing.T) {
 	s := New(&config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil,
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	s.rejectFederation(rec, httptest.NewRequest(http.MethodPost, "/api/v1/federation/inbound", nil),
 		&federation.Rejection{Status: 429, Code: federation.ErrRateLimited, RetryAfter: 42})

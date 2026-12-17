@@ -1,0 +1,871 @@
+openapi: 3.1.1
+info:
+  title: 103mail API - v1 - Task
+  description: >-
+    API end-points for task clients: lists, groups of lists and tasks, as
+    Microsoft To Do has them, shared across Domains by RFC 16 (ADR 25). My
+    Day, Important, Planned, All and Completed are views a client computes
+    from the tasks; the Server stores what they need. Clients sync through
+    the change feed (GET /change). Arrays in answers are always arrays,
+    empty when there is nothing, never null. Date-times in answers are
+    RFC 3339 with an explicit offset, to the second; the Server takes
+    RFC 3339 date-times with or without fractions of a second.
+  termsOfService: https://www.103mail.com/terms
+  contact:
+    email: maurits@vdschee.nl
+  version: 1.0.0
+externalDocs:
+  description: 103mail website
+  url: https://www.103mail.com/
+servers:
+  - url: https://www.103mail.com/api/v1/task
+tags:
+  - name: List
+  - name: Member
+  - name: Group
+  - name: Task
+  - name: Change
+security:
+  - bearerAuth: []
+paths:
+  /list/{id}:
+    get:
+      tags:
+        - List
+      summary: List the task lists of the specified customer
+      description: >-
+        Every list a mailbox of the customer owns or was given, not deleted
+        or left, with the customer's own settings for it. A customer without
+        a default list gets one here, named Tasks and owned by their default
+        mailbox (isDefault true); of two clients asking at once, only one
+        list is made.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the customer to operate on
+      operationId: listTaskLists
+      responses:
+        "200":
+          description: The lists
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskList"
+        "401":
+          description: Access token is missing or invalid
+    post:
+      tags:
+        - List
+      summary: Create a list in the specified mailbox
+      description: >-
+        The mailbox's default address owns the list. With a federationId the
+        Server already holds for this mailbox, the existing list is returned
+        and nothing is created, so a client can repeat a request whose answer
+        it lost.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the mailbox to operate on
+      operationId: createTaskList
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  example: "Groceries"
+                federationId:
+                  type: string
+                  description: UUIDv7 chosen by the client
+                groupId:
+                  type: integer
+                  format: int64
+                position:
+                  type: number
+                theme:
+                  type: integer
+              required:
+                - name
+      responses:
+        "200":
+          description: The list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskList"
+        "400":
+          description: Invalid list data
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: Mailbox not found
+    put:
+      tags:
+        - List
+      summary: Change the specified list
+      description: >-
+        name renames the list for every member and only the owner can change
+        it (403 otherwise). The other fields are the customer's own. A
+        groupId of 0 takes the list out of its group.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the list to operate on
+      operationId: editTaskList
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                groupId:
+                  type: integer
+                  format: int64
+                position:
+                  type: number
+                theme:
+                  type: integer
+                sortBy:
+                  type: string
+                  enum: ["", importance, due, myday, title, created]
+                sortReverse:
+                  type: boolean
+                hideCompleted:
+                  type: boolean
+      responses:
+        "200":
+          description: The list as it now is
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskList"
+        "400":
+          description: Invalid list data
+        "401":
+          description: Access token is missing or invalid
+        "403":
+          description: Only the owner can rename a list
+        "404":
+          description: List not found
+    delete:
+      tags:
+        - List
+      summary: Delete or leave the specified list
+      description: >-
+        The owner deletes the list for every member. Anyone else leaves it,
+        and it goes on for the others. The owner's default list is not
+        deleted (400).
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the list to operate on
+      operationId: deleteTaskList
+      responses:
+        "200":
+          description: Operation succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: List not found
+  /member/{id}:
+    post:
+      tags:
+        - Member
+      summary: Share the specified list with an address
+      description: >-
+        Only the owner can share. An address on a Domain that does not do
+        tasks, or an External address, is not added, and the owner gets a
+        notice from mailer-daemon naming it (RFC 16.1); the answer then has
+        added false.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the list to operate on
+      operationId: addTaskListMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+              required:
+                - email
+      responses:
+        "200":
+          description: Whether the address is now a member
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  added:
+                    type: boolean
+                  list:
+                    $ref: "#/components/schemas/TaskList"
+        "400":
+          description: Not an address
+        "401":
+          description: Access token is missing or invalid
+        "403":
+          description: Only the owner can share a list
+        "404":
+          description: List not found
+    delete:
+      tags:
+        - Member
+      summary: Remove an address from the specified list
+      description: >-
+        Only the owner can remove a member, and not themselves. The address
+        is given in the query, or as email in a JSON body.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the list to operate on
+        - in: query
+          name: email
+          schema:
+            type: string
+            format: email
+          required: false
+          description: The member to remove
+      operationId: removeTaskListMember
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: The list as it now is
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskList"
+        "400":
+          description: Not a member, or the owner
+        "401":
+          description: Access token is missing or invalid
+        "403":
+          description: Only the owner can remove a member
+        "404":
+          description: List not found
+  /group/{id}:
+    get:
+      tags:
+        - Group
+      summary: List the groups of lists of the specified customer
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the customer to operate on
+      operationId: listTaskGroups
+      responses:
+        "200":
+          description: The groups
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskGroup"
+        "401":
+          description: Access token is missing or invalid
+    post:
+      tags:
+        - Group
+      summary: Create a group of lists for the specified customer
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the customer to operate on
+      operationId: createTaskGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                position:
+                  type: number
+              required:
+                - name
+      responses:
+        "200":
+          description: The group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskGroup"
+        "400":
+          description: Invalid group data
+        "401":
+          description: Access token is missing or invalid
+    put:
+      tags:
+        - Group
+      summary: Change the specified group
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the group to operate on
+      operationId: editTaskGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                position:
+                  type: number
+                collapsed:
+                  type: boolean
+      responses:
+        "200":
+          description: The group as it now is
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskGroup"
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: Group not found
+    delete:
+      tags:
+        - Group
+      summary: Ungroup the specified group
+      description: Its lists stay, outside any group.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the group to operate on
+      operationId: deleteTaskGroup
+      responses:
+        "200":
+          description: Operation succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: Group not found
+  /task/{id}:
+    get:
+      tags:
+        - Task
+      summary: List the tasks of the specified lists
+      description: Completed tasks included, deleted ones not.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+          required: true
+          description: Comma-separated list of numeric identifiers of the lists to operate on
+      operationId: listTasks
+      responses:
+        "200":
+          description: The tasks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid list identifiers
+        "401":
+          description: Access token is missing or invalid
+    post:
+      tags:
+        - Task
+      summary: Add a task to the specified list
+      description: >-
+        With a federationId the Server already holds in this list, the
+        existing task is returned and nothing is created.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the list to operate on
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/TaskInput"
+                - type: object
+                  properties:
+                    federationId:
+                      type: string
+                      description: UUIDv7 chosen by the client
+                  required:
+                    - title
+      responses:
+        "200":
+          description: The task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task data
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: List not found
+    put:
+      tags:
+        - Task
+      summary: Change the specified task
+      description: >-
+        Only the fields given change. myDay, remindAt and remindedAt are the
+        customer's own; the others make a new revision every member sees
+        (RFC 16.3). A listId other than the task's moves it: the task is
+        deleted from its list and created anew in the other, and the answer
+        is the new task, with a new taskId and a new federationId. The old
+        task then shows in the change feed with deleted true.
+        A change older than the winning revision is stored and changes
+        nothing shown (RFC 16.4); the answer is then the task as it is.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the task to operate on
+      operationId: editTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/TaskInput"
+                - type: object
+                  properties:
+                    listId:
+                      type: integer
+                      format: int64
+      responses:
+        "200":
+          description: The task as it now is
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task data
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: Task not found
+    delete:
+      tags:
+        - Task
+      summary: Delete the specified task
+      description: For every member of its list.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the task to operate on
+      operationId: deleteTask
+      responses:
+        "200":
+          description: Operation succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "401":
+          description: Access token is missing or invalid
+        "404":
+          description: Task not found
+  /change/{id}:
+    get:
+      tags:
+        - Change
+      summary: What changed for the specified customer since a cursor
+      description: >-
+        Every list, group and task that changed since the cursor, as it now
+        is, whoever changed it and from whichever Domain. Without since, or
+        with 0, everything the customer has. Deleted and left lists, deleted
+        groups and deleted tasks come with deleted true, so that a client
+        can drop them; a full read leaves them out. Pass the returned cursor
+        as since next time. When more is waiting than one answer holds,
+        more is true and the client asks again at once. As with GET
+        /list, a customer without a default list gets one first.
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: integer
+            format: int64
+          required: true
+          description: Numeric identifier of the customer to operate on
+        - in: query
+          name: since
+          schema:
+            type: integer
+            format: int64
+          required: false
+          description: The cursor of the previous answer
+      operationId: listTaskChanges
+      responses:
+        "200":
+          description: The changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskChanges"
+        "400":
+          description: Invalid cursor
+        "401":
+          description: Access token is missing or invalid
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Success:
+      type: boolean
+      example: true
+      description: True or false
+    Member:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          description: The display name when this Server knows it, else empty
+    TaskList:
+      type: object
+      properties:
+        listId:
+          type: integer
+          format: int64
+        mailboxId:
+          type: integer
+          format: int64
+        federationId:
+          type: string
+        name:
+          type: string
+        ownerEmail:
+          type: string
+          format: email
+        ownerName:
+          type: string
+        isOwner:
+          type: boolean
+          description: True when the mailbox owns the list
+        isShared:
+          type: boolean
+          description: True when the list has members besides its owner
+        isDefault:
+          type: boolean
+          description: >-
+            True for the customer's default list, Tasks. Only the owner's
+            copy is; for the members it was shared with it is a list like
+            any other.
+        members:
+          type: array
+          description: Every member, the owner first
+          items:
+            $ref: "#/components/schemas/Member"
+        revision:
+          type: integer
+        groupId:
+          type: integer
+          format: int64
+          description: 0 when the list is in no group
+        position:
+          type: number
+        theme:
+          type: integer
+        sortBy:
+          type: string
+        sortReverse:
+          type: boolean
+        hideCompleted:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        deleted:
+          type: boolean
+          description: Only in the change feed
+    TaskGroup:
+      type: object
+      properties:
+        groupId:
+          type: integer
+          format: int64
+        name:
+          type: string
+        position:
+          type: number
+        collapsed:
+          type: boolean
+        deleted:
+          type: boolean
+          description: Only in the change feed
+    Repeat:
+      type: object
+      properties:
+        every:
+          type: integer
+          minimum: 1
+          maximum: 999
+        unit:
+          type: string
+          enum: [day, week, month, year]
+        weekdays:
+          type: array
+          items:
+            type: string
+            enum: [mo, tu, we, th, fr, sa, su]
+      required:
+        - every
+        - unit
+    Step:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: >-
+            A UUIDv7 chosen by the client, unique in the task (RFC 16.3).
+            One sent empty is chosen by the Server.
+        title:
+          type: string
+        isDone:
+          type: boolean
+      required:
+        - id
+        - title
+    TaskInput:
+      type: object
+      properties:
+        title:
+          type: string
+        note:
+          type: string
+        isImportant:
+          type: boolean
+        isDone:
+          type: boolean
+        dueDate:
+          type: ["string", "null"]
+          format: date
+          description: YYYY-MM-DD, or null for none
+        repeat:
+          oneOf:
+            - $ref: "#/components/schemas/Repeat"
+            - type: "null"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/Step"
+        position:
+          type: number
+          description: >-
+            Order in a list sorted by hand: ascending, lower first; equal
+            positions are ordered by federationId. A new task without one
+            goes after the others.
+        myDay:
+          type: ["string", "null"]
+          format: date
+          description: The day the task was added to My Day, or null
+        remindAt:
+          type: ["string", "null"]
+          format: date-time
+          description: When to remind, or null. Setting it clears remindedAt.
+        remindedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >-
+            When a device of the customer showed the reminder, so that their
+            other devices do not show it again; or null
+        changedAt:
+          type: string
+          format: date-time
+          description: >-
+            When the user made the change, RFC 3339, to the second or finer;
+            defaults to now, and one later than the Server's clock counts as
+            now
+        sentAt:
+          type: string
+          format: date-time
+          description: >-
+            The client's clock when it sent this request. The Server moves
+            changedAt by the difference between its own clock and sentAt, so
+            a client whose clock is off still orders its changes right
+            against everyone else's. Send it with every changedAt.
+    Task:
+      type: object
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        listId:
+          type: integer
+          format: int64
+        federationId:
+          type: string
+        title:
+          type: string
+        note:
+          type: string
+        isImportant:
+          type: boolean
+        isDone:
+          type: boolean
+        doneAt:
+          type: ["string", "null"]
+          format: date-time
+        dueDate:
+          type: ["string", "null"]
+          format: date
+        repeat:
+          oneOf:
+            - $ref: "#/components/schemas/Repeat"
+            - type: "null"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/Step"
+        position:
+          type: number
+          description: >-
+            Order in a list sorted by hand: ascending, lower first; equal
+            positions are ordered by federationId.
+        myDay:
+          type: ["string", "null"]
+          format: date
+        myDayAt:
+          type: ["string", "null"]
+          format: date-time
+        remindAt:
+          type: ["string", "null"]
+          format: date-time
+        remindedAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          format: email
+        changedAt:
+          type: string
+          format: date-time
+        changedBy:
+          type: string
+          format: email
+        deleted:
+          type: boolean
+          description: Only in the change feed
+    TaskChanges:
+      type: object
+      properties:
+        cursor:
+          type: integer
+          format: int64
+        more:
+          type: boolean
+        lists:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskList"
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskGroup"
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Task"

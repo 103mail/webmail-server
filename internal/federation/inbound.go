@@ -167,6 +167,8 @@ func (s *Service) Receive(ctx context.Context, req *Request) (*Accepted, *Reject
 		return s.receiveChat(ctx, req)
 	case KindMeeting, KindMeetingRSVP:
 		return s.receiveMeeting(ctx, req, peek.Kind)
+	case KindTaskList, KindTaskListLeave, KindTask:
+		return s.receiveTasks(ctx, req, peek.Kind)
 	case "", KindMail:
 	default:
 		return nil, reject(400, ErrUnsupportedKind, "this Domain does not implement kind "+peek.Kind)
@@ -328,11 +330,13 @@ func (s *Service) alreadyAccepted(ctx context.Context, sender, envelopeID string
 }
 
 // The rate limits an accepted envelope counts against, kept in
-// federation_inbox.kind. Chat is limited apart from mail (RFC 14.8);
-// meetings count as mail.
+// federation_inbox.kind. Chat is limited apart from mail (RFC 14.8), and so
+// are lists and tasks, by the mail limits but counted on their own (RFC
+// 16.8); meetings count as mail.
 const (
 	limitMail = "mail"
 	limitChat = "chat"
+	limitTask = "task"
 )
 
 // rateLimited answers 429 when a peer has had as many envelopes of a limit

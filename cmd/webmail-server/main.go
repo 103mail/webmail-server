@@ -23,6 +23,7 @@ import (
 	"github.com/103mail/webmail-server/internal/mailer"
 	"github.com/103mail/webmail-server/internal/notify"
 	"github.com/103mail/webmail-server/internal/store"
+	"github.com/103mail/webmail-server/internal/task"
 	"github.com/103mail/webmail-server/internal/wsbridge"
 )
 
@@ -180,11 +181,22 @@ func run(log *slog.Logger) error {
 		fed.AttachCalendar(meetings)
 	}
 
+	// And lists of tasks: the owner's Domain sends every list revision, the
+	// Domain of whoever changed a task sends the task, and the mail domain
+	// tells an owner who a list did not reach (RFC 16).
+	tasks := task.New(db)
+	tasks.NotifyBy(mail)
+	if fed.Enabled() {
+		tasks.Federate(fed)
+		fed.AttachTasks(tasks)
+	}
+
 	server := api.New(cfg, log,
 		auth.New(db),
 		mail,
 		meetings,
 		chats,
+		tasks,
 		receiver, verifier, fed,
 		// The chat WebSocket bridge. Connections terminate in ws2api, so this
 		// holds none of them; it answers the proxy's HTTP calls and pushes

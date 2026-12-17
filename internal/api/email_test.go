@@ -18,6 +18,7 @@ import (
 	"github.com/103mail/webmail-server/internal/email"
 	"github.com/103mail/webmail-server/internal/store"
 	"github.com/103mail/webmail-server/internal/store/storetest"
+	"github.com/103mail/webmail-server/internal/task"
 )
 
 // apiStack is a Server on an SQLite database hosting example.test, with
@@ -41,7 +42,7 @@ func newAPIStack(t *testing.T) *apiStack {
 	chats := chat.New(db, files)
 	return &apiStack{t: t, db: db, mail: mail, chat: chats,
 		server: New(&config.Config{MaxBodyBytes: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)),
-			auth.New(db), mail, nil, chats, nil, nil, nil, nil)}
+			auth.New(db), mail, nil, chats, task.New(db), nil, nil, nil, nil)}
 }
 
 // account creates someone whose bearer token is their address, and returns

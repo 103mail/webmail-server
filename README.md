@@ -49,6 +49,7 @@ token, which `POST /api/v1/auth/token` issues from an email and password.
 | `email` | `mailbox`, `folder`, `thread`, `subscriber`, `message`, `attachment`, `contact` |
 | `calendar` | `calendar`, `meeting`, `attendee`, `document` |
 | `chat` | `chat`, `participant`, `message`, `attachment`, `presence`, `typing`, `session` |
+| `task` | `list`, `member`, `group`, `task`, `change` |
 
 A `GET` reads its parameters from the query string; other methods accept a JSON
 or form-encoded body. Attachments are nested objects, so a request carrying them
@@ -93,6 +94,8 @@ worker stopped:
     sqlite3 webmail.db < schema/migrations/001-federated-chat-and-calendar.sqlite.sql
     psql -v ON_ERROR_STOP=1 -f schema/migrations/002-chat-rate-limit.postgresql.sql "$WEBMAIL_DSN"
     sqlite3 webmail.db < schema/migrations/002-chat-rate-limit.sqlite.sql
+    psql -v ON_ERROR_STOP=1 -f schema/migrations/003-tasks.postgresql.sql "$WEBMAIL_DSN"
+    sqlite3 webmail.db < schema/migrations/003-tasks.sqlite.sql
 
 Each script's header says what it changes and which data it drops. Migration
 001 (chat and calendar federation) deletes every meeting made before it.
