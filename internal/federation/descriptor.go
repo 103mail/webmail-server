@@ -28,6 +28,9 @@ type Descriptor struct {
 	// Calendar is whether the Domain implements the calendar extension,
 	// also on version 0.3 (RFC 15.1).
 	Calendar bool `json:"calendar,omitempty"`
+	// Tasks is whether the Domain implements the tasks extension, also on
+	// version 0.3 (RFC 16.1).
+	Tasks bool `json:"tasks,omitempty"`
 }
 
 // Defaults a descriptor takes when it does not state them (RFC 4.2).

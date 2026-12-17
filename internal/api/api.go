@@ -20,6 +20,7 @@ import (
 	"github.com/103mail/webmail-server/internal/email"
 	"github.com/103mail/webmail-server/internal/federation"
 	"github.com/103mail/webmail-server/internal/mailer"
+	"github.com/103mail/webmail-server/internal/task"
 	"github.com/103mail/webmail-server/internal/wsbridge"
 )
 
@@ -31,6 +32,7 @@ type Server struct {
 	email    *email.Service
 	calendar *calendar.Service
 	chat     *chat.Service
+	tasks    *task.Service
 	origins  map[string]bool
 	// receiver and verifier are nil when inbound mail is not configured, in
 	// which case the webhook reports that it is unavailable rather than
@@ -49,7 +51,7 @@ type Server struct {
 // New returns a Server. receiver and verifier may be nil, which disables the
 // inbound mail webhook.
 func New(cfg *config.Config, log *slog.Logger, a *auth.Service, e *email.Service,
-	c *calendar.Service, ch *chat.Service, receiver *mailer.Receiver, verifier *mailer.Verifier,
+	c *calendar.Service, ch *chat.Service, t *task.Service, receiver *mailer.Receiver, verifier *mailer.Verifier,
 	fed *federation.Service, ws *wsbridge.Service) *Server {
 	origins := make(map[string]bool, len(cfg.AllowedOrigins))
 	for _, o := range cfg.AllowedOrigins {
@@ -57,7 +59,7 @@ func New(cfg *config.Config, log *slog.Logger, a *auth.Service, e *email.Service
 			origins[o] = true
 		}
 	}
-	return &Server{cfg: cfg, log: log, auth: a, email: e, calendar: c, chat: ch,
+	return &Server{cfg: cfg, log: log, auth: a, email: e, calendar: c, chat: ch, tasks: t,
 		origins: origins, receiver: receiver, verifier: verifier, federation: fed, wsbridge: ws}
 }
 
@@ -68,6 +70,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/email/", s.route(s.handleEmail))
 	mux.HandleFunc("/api/v1/calendar/", s.route(s.handleCalendar))
 	mux.HandleFunc("/api/v1/chat/", s.route(s.handleChat))
+	mux.HandleFunc("/api/v1/task/", s.route(s.handleTask))
 	mux.HandleFunc("/api/v1/mail/inbound", s.handleInboundMail)
 	// Federation. Both are authenticated by Ed25519 signature or are public by
 	// definition, so neither goes through the bearer-token route wrapper.

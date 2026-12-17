@@ -30,6 +30,7 @@ import (
 	"github.com/103mail/webmail-server/internal/federation"
 	"github.com/103mail/webmail-server/internal/notify"
 	"github.com/103mail/webmail-server/internal/store"
+	"github.com/103mail/webmail-server/internal/task"
 
 	"path/filepath"
 )
@@ -110,6 +111,13 @@ func run(log *slog.Logger) error {
 	meetings.NotifyBy(mail)
 	meetings.Federate(fed)
 	fed.AttachCalendar(meetings)
+	// And the tasks domain, to drop members a peer refused or that are on a
+	// Domain without tasks, with a new list revision, and to tell the owner
+	// (RFC 16.1, 16.5).
+	tasks := task.New(db)
+	tasks.NotifyBy(mail)
+	tasks.Federate(fed)
+	fed.AttachTasks(tasks)
 
 	interval := defaultInterval
 	if v := os.Getenv("WEBMAIL_WORKER_INTERVAL_SECONDS"); v != "" {

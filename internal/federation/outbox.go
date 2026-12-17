@@ -271,6 +271,8 @@ func (s *Service) attempt(ctx context.Context, row outboxRow) {
 			s.afterChatAttempt(ctx, row, status, "", refused, true, false, false)
 		} else if isMeetingKind(row.Kind) {
 			s.afterMeetingAttempt(ctx, row, status, "", refused, false, false)
+		} else if isTaskKind(row.Kind) {
+			s.afterTaskAttempt(ctx, row, status, "", refused, false, false)
 		} else if len(refused) > 0 {
 			s.bounceRefused(ctx, row, refused)
 		}
@@ -356,6 +358,17 @@ func (s *Service) post(ctx context.Context, row outboxRow) (int, time.Duration, 
 		if !peer.Calendar {
 			return http.StatusBadRequest, 0, nil, reject(http.StatusBadRequest, ErrUnsupportedKind,
 				fmt.Sprintf("peer %s does not advertise calendar", row.PeerDomain))
+		}
+	}
+	// A list, a leave or a task goes only to a Domain that advertises tasks
+	// (RFC 16.1).
+	if isTaskKind(row.Kind) && !peer.Tasks {
+		if refreshed, err := s.Peer(ctx, row.PeerDomain, true); err == nil {
+			peer = refreshed
+		}
+		if !peer.Tasks {
+			return http.StatusBadRequest, 0, nil, reject(http.StatusBadRequest, ErrUnsupportedKind,
+				fmt.Sprintf("peer %s does not advertise tasks", row.PeerDomain))
 		}
 	}
 	// Both caps are the peer's, and sending past either is forbidden, so a
@@ -514,7 +527,7 @@ func (s *Service) bounceRefused(ctx context.Context, row outboxRow, refused []Re
 func isPermanent(status int) bool {
 	switch status {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
-		http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		http.StatusNotFound, http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 		return true
 	}
 	return false
@@ -603,6 +616,10 @@ func (s *Service) fail(ctx context.Context, row outboxRow, httpStatus int, detai
 		s.afterMeetingAttempt(ctx, row, httpStatus, detail, nil, true, false)
 		return
 	}
+	if isTaskKind(row.Kind) {
+		s.afterTaskAttempt(ctx, row, httpStatus, detail, nil, true, false)
+		return
+	}
 	// 404 is only ever no_recipients: none of them exist there (RFC 6.3).
 	s.bounce(ctx, row, httpStatus, detail, httpStatus == http.StatusNotFound, false)
 }
@@ -620,6 +637,10 @@ func (s *Service) owe(ctx context.Context, row outboxRow, httpStatus int) {
 	}
 	if isMeetingKind(row.Kind) {
 		s.afterMeetingAttempt(ctx, row, httpStatus, "timed_out", nil, false, true)
+		return
+	}
+	if isTaskKind(row.Kind) {
+		s.afterTaskAttempt(ctx, row, httpStatus, "timed_out", nil, false, true)
 		return
 	}
 	s.bounce(ctx, row, httpStatus, "timed_out", false, true)

@@ -136,6 +136,7 @@ Table "customer" {
   "id" bigint [pk, increment, not null]
   "name" varchar(255) [not null]
   "default_mailbox_id" bigint
+  "default_task_list_id" bigint [note: 'The task_list that is the default Tasks list of the customer, made on first use (ADR 25). No reference: it is claimed by a conditional update, so two clients starting at once make one']
 
   indexes {
     ("default_mailbox_id") [name: "default_mailbox_id"]
@@ -157,10 +158,12 @@ Table "domain" {
   "max_attachment_bytes" bigint [not null, default: 26214400]
   "discovered_at" timestamp
   "discovery_failed_at" timestamp
-  // The extensions the peer's descriptor advertises (RFC 14.1, 15.1). Both
-  // ride on version 0.3, so the version list alone cannot tell them apart.
+  // The extensions the peer's descriptor advertises (RFC 14.1, 15.1, 16.1).
+  // All ride on version 0.3, so the version list alone cannot tell them apart.
   "has_chat" boolean [not null, default: false]
   "has_calendar" boolean [not null, default: false]
+  // And the tasks extension (RFC 16.1), on version 0.3 as well.
+  "has_tasks" boolean [not null, default: false]
 
   indexes {
     ("customer_id") [name: "customer_id"]
@@ -471,6 +474,95 @@ Table "g_subscription" {
   }
 }
 
+// A list of tasks, as g_meeting is a meeting: who owns it and nothing that
+// changes. What it is at any time is its revisions, which only the owner's
+// Domain writes (ADR 25, RFC 16.2).
+Table "g_task_list" {
+  "id" bigint [pk, increment, not null]
+  // Stable across Domains, chosen by the owner's Domain or by the client
+  // that created the list (RFC 16.2).
+  "federation_id" varchar(36) [unique, not null]
+  "owner_email" varchar(255) [not null]
+  "owner_name" varchar(255) [not null, default: '']
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// One revision of a list: its name, status and members as the owner's Domain
+// said they were. Written once, never changed.
+Table "g_task_list_revision" {
+  "id" bigint [pk, increment, not null]
+  "g_task_list_id" bigint [not null]
+  "revision" integer [not null]
+  "status" varchar(16) [not null, default: 'active']
+  "name" varchar(255) [not null]
+  // When the owner's Domain made the revision, and when it was stored here.
+  "changed_at" timestamp [not null]
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    ("g_task_list_id", "revision") [unique, name: "task_list_revision"]
+  }
+}
+
+// Who a revision lists, the owner included. A revision lists all of them, so
+// who is a member is read from the latest revision alone.
+Table "g_task_list_member" {
+  "id" bigint [pk, increment, not null]
+  "g_task_list_revision_id" bigint [not null]
+  "email" varchar(255) [not null]
+
+  indexes {
+    ("g_task_list_revision_id", "email") [unique, name: "task_list_revision_email"]
+    ("email") [name: "task_list_member_email"]
+  }
+}
+
+// A task, as g_thread is a thread: its identity, its list and who made it.
+// A task never moves to another list (RFC 16.3).
+Table "g_task" {
+  "id" bigint [pk, increment, not null]
+  // Chosen by the Domain, or the client, of the member who created it.
+  "federation_id" varchar(36) [unique, not null]
+  "g_task_list_id" bigint [not null]
+  "created_by" varchar(255) [not null]
+  "created_at" timestamp [not null]
+
+  indexes {
+    ("g_task_list_id") [name: "task_g_task_list_id"]
+  }
+}
+
+// One revision of a task, the whole task as the member who changed it left
+// it. Every revision is kept; the task is the winning one, by changed_at and
+// then revision_id, and deleted once any is (RFC 16.4).
+Table "g_task_revision" {
+  "id" bigint [pk, increment, not null]
+  "g_task_id" bigint [not null]
+  "revision_id" varchar(36) [unique, not null]
+  "status" varchar(16) [not null, default: 'active']
+  "title" varchar(255) [not null]
+  "notes" text [not null]
+  "is_important" boolean [not null, default: false]
+  "is_done" boolean [not null, default: false]
+  "done_at" timestamp
+  // A date without a zone, YYYY-MM-DD, as To Do has it.
+  "due_date" varchar(10)
+  // The JSON of RFC 16.3, as the envelope carries them.
+  "repeat" text
+  "steps" text [not null]
+  "position" "double precision" [not null, default: 0]
+  // When the member made the change, in the wire's form with milliseconds,
+  // which sorts as time does. Kept as text because timestamps are stored at
+  // whole seconds, and every Domain must pick the same winner (RFC 16.4).
+  "changed_at" varchar(24) [not null]
+  "changed_by" varchar(255) [not null]
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    ("g_task_id") [name: "task_revision_g_task_id"]
+  }
+}
+
 Table "g_thread" {
   "id" bigint [pk, increment, not null]
   "subject_line" varchar(255) [not null]
@@ -624,6 +716,80 @@ Table "sent_email" {
   }
 }
 
+// A customer's own copy of a task's state: My Day and the reminder, which
+// are theirs and never cross Domains (RFC 16.7). Created when first needed.
+Table "task" {
+  "id" bigint [pk, increment, not null]
+  "customer_id" bigint [not null]
+  "mailbox_id" bigint [not null]
+  "g_task_id" bigint [not null]
+  // The day it was added to My Day, YYYY-MM-DD, and when.
+  "my_day" varchar(10)
+  "my_day_at" timestamp
+  "remind_at" timestamp
+  "reminded_at" timestamp
+
+  indexes {
+    ("customer_id") [name: "task_customer_id"]
+    ("mailbox_id", "g_task_id") [unique, name: "mailbox_task"]
+  }
+}
+
+// One row per change a customer should see, whoever made it and whichever
+// Domain it came from. Its id only goes up and is the cursor of the change
+// feed clients sync by (ADR 25).
+Table "task_change" {
+  "id" bigint [pk, increment, not null]
+  "customer_id" bigint [not null]
+  // list (ref_id is a task_list), task (a g_task) or group (a task_group).
+  "entity" varchar(8) [not null]
+  "ref_id" bigint [not null]
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    ("customer_id", "id") [name: "task_change_customer"]
+  }
+}
+
+// A customer's groups of lists.
+Table "task_group" {
+  "id" bigint [pk, increment, not null]
+  "customer_id" bigint [not null]
+  "name" varchar(255) [not null]
+  "position" "double precision" [not null, default: 0]
+  "collapsed" boolean [not null, default: false]
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  "deleted_at" timestamp
+
+  indexes {
+    ("customer_id") [name: "task_group_customer_id"]
+  }
+}
+
+// A mailbox's copy of a list, with the settings that are the customer's own
+// (RFC 16.7). deleted_at is set when the list is deleted, left, or the
+// mailbox removed from it. Its id is the listId of the API.
+Table "task_list" {
+  "id" bigint [pk, increment, not null]
+  "customer_id" bigint [not null]
+  "mailbox_id" bigint [not null]
+  "g_task_list_id" bigint [not null]
+  "task_group_id" bigint
+  "position" "double precision" [not null, default: 0]
+  "theme" integer [not null, default: 0]
+  "sort_by" varchar(16) [not null, default: '']
+  "sort_reverse" boolean [not null, default: false]
+  "hide_completed" boolean [not null, default: false]
+  "created_at" timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  "deleted_at" timestamp
+
+  indexes {
+    ("customer_id") [name: "task_list_customer_id"]
+    ("g_task_list_id") [name: "task_list_g_task_list_id"]
+    ("mailbox_id", "g_task_list_id") [unique, name: "mailbox_task_list"]
+  }
+}
+
 Table "thread" {
   "id" bigint [pk, increment, not null]
   "customer_id" bigint [not null]
@@ -760,6 +926,10 @@ Ref: "g_meeting_attendee"."g_meeting_revision_id" > "g_meeting_revision"."id" [d
 Ref: "g_meeting_document"."g_meeting_revision_id" > "g_meeting_revision"."id" [delete: cascade]
 Ref: "g_meeting_rsvp"."g_meeting_id" > "g_meeting"."id" [delete: cascade]
 Ref: "g_meeting_revision"."g_meeting_id" > "g_meeting"."id" [delete: cascade]
+Ref: "g_task"."g_task_list_id" > "g_task_list"."id" [delete: cascade]
+Ref: "g_task_list_member"."g_task_list_revision_id" > "g_task_list_revision"."id" [delete: cascade]
+Ref: "g_task_list_revision"."g_task_list_id" > "g_task_list"."id" [delete: cascade]
+Ref: "g_task_revision"."g_task_id" > "g_task"."id" [delete: cascade]
 Ref: "g_message"."g_thread_id" > "g_thread"."id" [delete: cascade]
 Ref: "g_subscription"."g_thread_id" > "g_thread"."id" [delete: cascade]
 Ref: "mailbox"."default_folder_id" > "folder"."id" [delete: "set null"]
@@ -780,6 +950,15 @@ Ref: "reminder_event"."customer_id" > "customer"."id" [delete: cascade]
 Ref: "reminder_event"."mailbox_id" > "mailbox"."id" [delete: cascade]
 Ref: "reminder_event"."g_meeting_id" > "g_meeting"."id" [delete: cascade]
 Ref: "sent_email"."customer_id" > "customer"."id" [delete: cascade]
+Ref: "task"."customer_id" > "customer"."id" [delete: cascade]
+Ref: "task"."mailbox_id" > "mailbox"."id" [delete: cascade]
+Ref: "task"."g_task_id" > "g_task"."id" [delete: cascade]
+Ref: "task_change"."customer_id" > "customer"."id" [delete: cascade]
+Ref: "task_group"."customer_id" > "customer"."id" [delete: cascade]
+Ref: "task_list"."customer_id" > "customer"."id" [delete: cascade]
+Ref: "task_list"."mailbox_id" > "mailbox"."id" [delete: cascade]
+Ref: "task_list"."g_task_list_id" > "g_task_list"."id" [delete: cascade]
+Ref: "task_list"."task_group_id" > "task_group"."id" [delete: "set null"]
 Ref: "thread"."customer_id" > "customer"."id" [delete: cascade]
 Ref: "thread"."folder_id" > "folder"."id" [delete: cascade]
 Ref: "thread"."g_thread_id" > "g_thread"."id" [delete: cascade]

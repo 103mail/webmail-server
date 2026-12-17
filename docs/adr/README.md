@@ -33,3 +33,4 @@ rewrite.
 | [22](0022-meetings-as-a-stack-of-revisions.md) | Meetings as a stack of revisions | webmail-federation |
 | [23](0023-federating-chat.md) | Federating chat | webmail-federation |
 | [24](0024-finishing-chat-federation.md) | Finishing chat federation | webmail-federation |
+| [25](0025-tasks.md) | Tasks | webmail-federation |
