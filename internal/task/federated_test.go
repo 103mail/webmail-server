@@ -487,3 +487,91 @@ func gListID(t *testing.T, n *node, listID int64) int64 {
 	}
 	return id
 }
+
+// Categories and an assignee are the task's: they cross Domains with it,
+// only a member can be assigned, and someone removed from the list is no
+// longer shown as its assignee (RFC 16.3).
+func TestCategoriesAndAssignee(t *testing.T) {
+	d := newTwoDomains(t)
+	ctx := context.Background()
+	list, _ := d.shared(t, "Chores")
+
+	vacuum, err := d.a.svc.CreateTask(ctx, d.alice.customerID, list.ListID, TaskInput{Title: ptr("Vacuum"),
+		Categories: &[]string{"Red category", " home ", "", "HOME"},
+		Assignee:   Opt[string]{Set: true, Value: ptr("Bob@B.test")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(vacuum.Categories, []string{"Red category", "home"}) || vacuum.Assignee == nil ||
+		*vacuum.Assignee != "bob@b.test" {
+		t.Fatalf("Alice's task = %v, %v; want the categories trimmed and once, and Bob", vacuum.Categories, vacuum.Assignee)
+	}
+	e := d.a.take()
+	if len(e.tasks) != 1 || !slices.Equal(e.tasks[0].Task.Categories, []string{"Red category", "home"}) ||
+		e.tasks[0].Task.Assignee != "bob@b.test" {
+		t.Fatalf("the task sent = %+v", e.tasks)
+	}
+	for _, out := range e.tasks {
+		if err := d.b.deliverTask(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := taskTitled(tasksIn(t, d.b.svc, d.bob, "Chores"), "Vacuum")
+	if got == nil || !slices.Equal(got.Categories, []string{"Red category", "home"}) || got.Assignee == nil ||
+		*got.Assignee != "bob@b.test" {
+		t.Fatalf("Bob's task = %+v", got)
+	}
+
+	// Bob changes them, and Alice sees his change.
+	if _, err := d.b.svc.UpdateTask(ctx, d.bob.customerID, got.TaskID, TaskInput{Categories: &[]string{"Work"},
+		Assignee: Opt[string]{Set: true, Value: ptr("alice@a.test")}}); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, d.nodes)
+	got = taskTitled(tasksIn(t, d.a.svc, d.alice, "Chores"), "Vacuum")
+	if !slices.Equal(got.Categories, []string{"Work"}) || got.Assignee == nil || *got.Assignee != "alice@a.test" {
+		t.Fatalf("Alice's task after Bob's change = %v, %v", got.Categories, got.Assignee)
+	}
+
+	// Only a member is assigned.
+	if _, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, vacuum.TaskID,
+		TaskInput{Assignee: Opt[string]{Set: true, Value: ptr("carol@b.test")}}); !errors.Is(err, ErrBadInput) {
+		t.Errorf("assigning someone who is not a member = %v; want ErrBadInput", err)
+	}
+	if _, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, vacuum.TaskID,
+		TaskInput{Categories: &[]string{strings.Repeat("x", 256)}}); !errors.Is(err, ErrBadInput) {
+		t.Errorf("a category of 256 bytes = %v; want ErrBadInput", err)
+	}
+
+	// Assigned to Bob, who is then removed: nobody.
+	if _, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, vacuum.TaskID,
+		TaskInput{Assignee: Opt[string]{Set: true, Value: ptr(d.bob.email)}}); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, d.nodes)
+	if _, err := d.a.svc.RemoveMember(ctx, d.alice.customerID, list.ListID, d.bob.email); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, d.nodes)
+	got = taskTitled(tasksIn(t, d.a.svc, d.alice, "Chores"), "Vacuum")
+	if got.Assignee != nil {
+		t.Errorf("the assignee after Bob was removed = %v; want nobody", *got.Assignee)
+	}
+
+	// Assigned to Alice and moved to her own list: both are kept. Cleared
+	// with null.
+	if _, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, vacuum.TaskID,
+		TaskInput{Assignee: Opt[string]{Set: true, Value: ptr(d.alice.email)}}); err != nil {
+		t.Fatal(err)
+	}
+	mine, _ := d.a.svc.CreateList(ctx, d.alice.customerID, d.alice.mailboxID, NewList{Name: "Mine"})
+	moved, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, vacuum.TaskID, TaskInput{ListID: mine.ListID})
+	if err != nil || moved == nil || !slices.Equal(moved.Categories, []string{"Work"}) || moved.Assignee == nil {
+		t.Fatalf("moved = %+v, %v; want its categories and Alice kept", moved, err)
+	}
+	cleared, err := d.a.svc.UpdateTask(ctx, d.alice.customerID, moved.TaskID,
+		TaskInput{Assignee: Opt[string]{Set: true}, Categories: &[]string{}})
+	if err != nil || cleared.Assignee != nil || len(cleared.Categories) != 0 {
+		t.Errorf("cleared = %+v, %v", cleared, err)
+	}
+}

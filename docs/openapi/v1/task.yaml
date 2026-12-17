@@ -749,6 +749,22 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Step"
+        categories:
+          type: ["array", "null"]
+          items:
+            type: string
+            maxLength: 255
+          maxItems: 25
+          description: >-
+            Replaces the task's category names, in this order; null is none.
+            Names are trimmed, and empty ones and later duplicates, ignoring
+            case, are dropped (RFC 16.3).
+        assignee:
+          type: ["string", "null"]
+          format: email
+          description: >-
+            The member of the task's list it is assigned to; null or "" is
+            nobody. Anyone else is refused with 400.
         position:
           type: number
           description: >-
@@ -817,6 +833,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Step"
+        categories:
+          type: array
+          items:
+            type: string
+          description: The task's category names, empty for none
+        assignee:
+          type: ["string", "null"]
+          format: email
+          description: >-
+            The member the task is assigned to, or null; someone who is no
+            longer a member of the list is null
         position:
           type: number
           description: >-

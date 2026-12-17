@@ -246,6 +246,8 @@ func (s *Service) storeTask(ctx context.Context, tx *sql.Tx, l *listRow, w feder
 		due:        w.Due,
 		repeat:     w.Repeat,
 		steps:      w.Steps,
+		categories: w.Categories,
+		assignee:   strings.ToLower(w.Assignee),
 		position:   w.Position,
 		changedAt:  changedAt,
 		changedBy:  strings.ToLower(w.ChangedBy),

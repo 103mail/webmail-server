@@ -550,6 +550,10 @@ Table "g_task_revision" {
   // The JSON of RFC 16.3, as the envelope carries them.
   "repeat" text
   "steps" text [not null]
+  // The JSON array of category names of RFC 16.3, in the member's order.
+  "categories" text [not null, default: '[]']
+  // The member the task is assigned to, lowercase, or none (RFC 16.3).
+  "assignee" varchar(255)
   "position" "double precision" [not null, default: 0]
   // When the member made the change, in the wire's form with milliseconds,
   // which sorts as time does. Kept as text because timestamps are stored at

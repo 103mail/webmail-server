@@ -52,6 +52,7 @@ const (
 const (
 	maxTaskNoteBytes = 65536
 	maxTaskSteps     = 100
+	maxCategories    = 25
 	maxTaskEvery     = 999
 )
 
@@ -132,7 +133,11 @@ type Task struct {
 	Due          *string     `json:"due,omitempty"`
 	Repeat       *TaskRepeat `json:"repeat,omitempty"`
 	Steps        []TaskStep  `json:"steps"`
-	Position     float64     `json:"position"`
+	// Categories are names, in the member's order; absent is none.
+	Categories []string `json:"categories,omitempty"`
+	// Assignee is the member the task is assigned to; absent is nobody.
+	Assignee string  `json:"assignee,omitempty"`
+	Position float64 `json:"position"`
 }
 
 // TaskRepeat is how a task repeats (RFC 16.3). A member it does not know is
@@ -415,11 +420,41 @@ func (e *TaskEnvelope) Validate() *Rejection {
 			return reject(400, ErrSchemaViolation, "a step title is 1 to 255 bytes")
 		}
 	}
+	if err := ValidateCategories(t.Categories); err != nil {
+		return reject(400, ErrSchemaViolation, "task."+err.Error())
+	}
+	if t.Assignee != "" && !validAddress(t.Assignee) {
+		return reject(400, ErrSchemaViolation, "task.assignee is not an address")
+	}
 	if math.IsNaN(t.Position) || math.IsInf(t.Position, 0) {
 		return reject(400, ErrSchemaViolation, "task.position is not a number")
 	}
 	return nil
 }
+
+// ValidateCategories checks the categories of a task by RFC 16.3: at most
+// 25 names, each 1 to 255 bytes without white space around it, none twice
+// when case is ignored.
+func ValidateCategories(categories []string) error {
+	if len(categories) > maxCategories {
+		return fmt.Errorf("categories holds more than %d names", maxCategories)
+	}
+	seen := map[string]bool{}
+	for _, c := range categories {
+		if c == "" || len(c) > maxTitleBytes || strings.TrimSpace(c) != c {
+			return fmt.Errorf("categories holds a name that is empty, over 255 bytes or has white space around it")
+		}
+		key := strings.ToLower(c)
+		if seen[key] {
+			return fmt.Errorf("categories holds %q twice", c)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// ValidAddress reports whether v is an addr-spec as envelopes carry them.
+func ValidAddress(v string) bool { return validAddress(v) }
 
 // Validate checks the field rules of RFC 16.5.
 func (e *TaskLeaveEnvelope) Validate() *Rejection {

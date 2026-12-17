@@ -34,3 +34,4 @@ rewrite.
 | [23](0023-federating-chat.md) | Federating chat | webmail-federation |
 | [24](0024-finishing-chat-federation.md) | Finishing chat federation | webmail-federation |
 | [25](0025-tasks.md) | Tasks | webmail-federation |
+| [26](0026-task-categories-and-assignee.md) | Categories and an assignee on tasks | webmail-federation |
